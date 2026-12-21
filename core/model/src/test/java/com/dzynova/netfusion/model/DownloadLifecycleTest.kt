@@ -125,6 +125,41 @@ class DownloadLifecycleTest {
         assertFalse(DownloadLifecycle.isResumableAfterRestart(DownloadStatus.COMPLETED))
     }
 
+    @Test
+    fun `boot resume candidates include interrupted and transiently failed tasks only`() {
+        fun task(status: DownloadStatus, autoResume: Boolean = true, error: String? = null) =
+            DownloadTask(id = "x", status = status, autoResume = autoResume, error = error)
+
+        listOf(
+            DownloadStatus.QUEUED,
+            DownloadStatus.PROBING,
+            DownloadStatus.DOWNLOADING,
+            DownloadStatus.PAUSED,
+            DownloadStatus.FAILED,
+        ).forEach { status ->
+            assertTrue("$status with autoResume", DownloadLifecycle.isBootResumeCandidate(task(status)))
+        }
+        assertFalse(
+            "user pause without autoResume",
+            DownloadLifecycle.isBootResumeCandidate(task(DownloadStatus.PAUSED, autoResume = false)),
+        )
+        assertFalse(DownloadLifecycle.isBootResumeCandidate(task(DownloadStatus.COMPLETED)))
+        assertFalse(DownloadLifecycle.isBootResumeCandidate(task(DownloadStatus.CANCELED)))
+    }
+
+    @Test
+    fun `system pauses are never boot resume candidates`() {
+        listOf(PauseReason.FOREGROUND_BUDGET, PauseReason.SERVICE_REFUSED).forEach { reason ->
+            val task = DownloadTask(
+                id = "x",
+                status = DownloadStatus.PAUSED,
+                autoResume = true,
+                error = reason,
+            )
+            assertFalse(reason, DownloadLifecycle.isBootResumeCandidate(task))
+        }
+    }
+
     // ---------------------------------------------------------------------------------
     // task.section — derived display-state
     // ---------------------------------------------------------------------------------

@@ -8,6 +8,7 @@ import com.dzynova.netfusion.model.PauseReason
 import com.dzynova.netfusion.net.LinkProvider
 import com.dzynova.netfusion.net.TrafficLedger
 import com.dzynova.netfusion.service.DownloadService
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,6 +29,9 @@ class AppContainer(context: Context) {
     val repo = DownloadRepository(appContext)
     val engine = DownloadEngine(appContext, repo, links, ledger, settings, scope)
 
+    /** Completes once persisted tasks are loaded and the engine worker loop has started. */
+    val ready = CompletableDeferred<Unit>()
+
     init {
         links.start()
         links.setCellularAssist(settings.settings.value.cellularAssist)
@@ -35,6 +39,7 @@ class AppContainer(context: Context) {
         scope.launch {
             repo.load()
             engine.start()
+            ready.complete(Unit)
         }
 
         scope.launch {
@@ -44,13 +49,15 @@ class AppContainer(context: Context) {
                 .collect { links.setCellularAssist(it) }
         }
 
-        // Keep the foreground service exactly while a task is active.
+        // Start the foreground service when a task becomes active. Stopping is owned by
+        // the service's own collector: a boot-started service may legitimately sit in the
+        // foreground with no active task while it waits for the network to come up.
         scope.launch {
             engine.state
                 .map { it.activeTaskId != null }
                 .distinctUntilChanged()
                 .collect { running ->
-                    if (running) startTransferService() else DownloadService.stop(appContext)
+                    if (running) startTransferService()
                 }
         }
 

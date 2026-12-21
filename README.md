@@ -104,6 +104,12 @@ Consequences worth knowing:
 - After an interrupted or network-failed transfer, NetFusion auto-resumes when a usable link
   returns (same consent and budget rules apply). User-paused and system-paused tasks stay
   paused until resumed explicitly.
+- On Android 8–14, a boot receiver starts the foreground service after a reboot and holds it
+  for up to 60 seconds while a usable link comes up; interrupted tasks then auto-resume
+  through the same consent and budget gates. Android 15+ forbids `BOOT_COMPLETED` receivers
+  from launching `dataSync` foreground services, so the boot receiver is disabled there.
+  Restored tasks still come back paused with auto-resume eligibility, and user-paused and
+  system-paused tasks are never picked up.
 - Chunks send `If-Range` with the stored validator, and each response's ETag/Last-Modified and
   total size are checked. If the remote file changes, partial state is removed and the task
   fails with a clear message rather than writing a corrupt file.
@@ -168,6 +174,8 @@ Manifest permissions:
 - `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_DATA_SYNC` — run the active transfer as a
   foreground service with a notification.
 - `POST_NOTIFICATIONS` — show transfer progress and budget notices (Android 13+).
+- `RECEIVE_BOOT_COMPLETED` — start the boot-resume service on Android 8–14; the receiver is
+  disabled on Android 15+.
 
 There is no storage permission: files are written through MediaStore on Android 10+ and into
 app-specific storage on Android 8–9. There is no account, analytics, or relay; the download
@@ -179,8 +187,8 @@ links, with the warning described above. Privacy policy:
 ## Project layout
 
 ```
-app/                 Compose UI, navigation, foreground DownloadService, AppContainer,
-                     WebView browser, submission state machine
+app/                 Compose UI, navigation, foreground DownloadService, BootReceiver,
+                     AppContainer, WebView browser, submission state machine
 core/model/          DownloadTask, Chunk, LinkSnapshot, EngineState, lifecycle, pause reasons
 core/net/            LinkProvider (per-network OkHttp clients, DNS, redirect guard),
                      TrafficLedger
@@ -248,14 +256,14 @@ Verified on a Pixel 7 API 34 emulator:
 
 Automated checks at v1.0.3:
 
-- 87 JUnit tests across 15 test suites (app 8, core/download 58, core/model 13, core/net 8),
+- 90 JUnit tests across 15 test suites (app 8, core/download 59, core/model 15, core/net 8),
   run for both debug and release variants. Coverage includes chunk planning and split
   candidates, `Content-Range` parsing, probe behaviour (range support, 200 fallback, gzip
   rejection, 416, header parsing), journal round-trips and split restoration, chunk merge and
   rate gates, boost control, redirect guard, ledger flush, browser request context, media
   store resume, download regression scenarios (consent, budgets, global and per-link caps,
-  validators, cancellation, stale counters), submission state machine, and download
-  lifecycle.
+  validators, cancellation, stale counters, interrupted-task restore), submission state
+  machine, and download lifecycle (including boot-resume candidacy).
 - Lint: 0 errors and 17 non-blocking warnings per variant (dependency-update notices,
   icon/resource suggestions, backup rules, SDK suggestions, and a SAM-instance warning).
 - Release artifacts built and signed with the upload key; `apksigner verify` passes
@@ -263,9 +271,10 @@ Automated checks at v1.0.3:
   checksums match the local builds.
 
 Not yet verified on physical hardware: real dual-radio handover on carrier networks,
-OEM-specific background restrictions, MediaStore behaviour across devices, and the Android 15
-foreground-service timeout on a device (the handling is implemented and the code paths are
-covered by unit tests).
+OEM-specific background restrictions, MediaStore behaviour across devices, boot auto-resume
+across an actual reboot (the receiver and manifest gating are built, and restore/candidacy
+logic is unit-tested), and the Android 15 foreground-service timeout on a device (the
+handling is implemented and the code paths are covered by unit tests).
 
 ## Known limitations and roadmap
 
@@ -278,9 +287,10 @@ covered by unit tests).
   informational and there is no destination picker.
 - **One active transfer** — additional downloads queue behind the current one; parallel
   downloads are not supported.
-- **No boot auto-resume** — there is no boot receiver; tasks restored after a process restart
-  come back paused and wait for resume (interrupted tasks may auto-resume on a connectivity
-  change).
+- **Boot auto-resume is disabled on Android 15+** — Android forbids `BOOT_COMPLETED`
+  receivers from launching `dataSync` foreground services, so the boot receiver is disabled
+  on API 35+. On Android 8–14 it resumes interrupted transfers after reboot; restored tasks
+  stay eligible for the existing connectivity auto-resume path on newer releases.
 - **Session handoff is memory-only** — an authenticated task restored after process death may
   need to be resubmitted from the browser to restore its session.
 - **Budget accounting** counts download-body bytes only; TLS/HTTP overhead and transport

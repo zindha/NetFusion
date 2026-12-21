@@ -5,6 +5,7 @@
     <string name="notification_channel_downloads">Downloads</string>
     <string name="notification_channel_downloads_desc">Progress for active downloads</string>
     <string name="notification_downloading">Downloading with both links</string>
+    <string name="notification_boot_resume">Checking interrupted downloads</string>
     <string name="notification_paused">Download paused</string>
     <string name="notification_budget_title">Transfer paused</string>
     <string name="notification_budget_text">Android allows six hours of background transfer a day. Open NetFusion and tap Resume when the limit resets — the file continues from the last chunk.</string>

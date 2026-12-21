@@ -9,12 +9,15 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.dzynova.netfusion.AppContainer
 import com.dzynova.netfusion.BuildConfig
 import com.dzynova.netfusion.NetFusionApp
 import com.dzynova.netfusion.R
+import com.dzynova.netfusion.model.DownloadLifecycle
 import com.dzynova.netfusion.model.DownloadTask
 import com.dzynova.netfusion.model.EngineState
 import com.dzynova.netfusion.model.LinkIds
@@ -26,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -40,6 +44,9 @@ class DownloadService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var collector: Job? = null
+    private var bootPending = false
+    private var bootDeadlineMs = 0L
+    private var bootJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -58,21 +65,37 @@ class DownloadService : Service() {
             return START_NOT_STICKY
         }
 
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            buildNotification(null, null),
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            } else {
-                0
-            },
-        )
+        val container = (application as NetFusionApp).container
+        val bootResume = intent?.action == ACTION_BOOT_RESUME
+        val promoted = runCatching {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                if (bootResume) buildBootNotification() else buildNotification(null, null),
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                } else {
+                    0
+                },
+            )
+        }.isSuccess
+        if (!promoted) {
+            // Android refused the foreground promotion (for example the dataSync budget
+            // is exhausted). Do not run a transfer without its notification.
+            container.engine.state.value.activeTaskId?.let {
+                container.engine.pauseForSystem(it, PauseReason.SERVICE_REFUSED)
+            }
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         // A real start supersedes the notice left behind by a timed-out run.
         runCatching { getSystemService(NotificationManager::class.java)?.cancel(BUDGET_NOTIFICATION_ID) }
 
-        val container = (application as NetFusionApp).container
+        if (bootResume) {
+            bootPending = true
+            bootDeadlineMs = SystemClock.elapsedRealtime() + BOOT_RESUME_WAIT_MS
+        }
 
         collector?.cancel()
         collector = scope.launch {
@@ -80,21 +103,71 @@ class DownloadService : Service() {
                 state to tasks
             }.collect { (state, tasks) ->
                 if (state.activeTaskId == null) {
-                    ServiceCompat.stopForeground(this@DownloadService, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    if (bootPending && SystemClock.elapsedRealtime() < bootDeadlineMs) {
+                        // Waiting for the network after boot; hold the foreground slot
+                        // while the engine's auto-resume path looks for a usable link.
+                        runCatching {
+                            getSystemService(NotificationManager::class.java)
+                                ?.notify(NOTIFICATION_ID, buildBootNotification())
+                        }
+                        return@collect
+                    }
+                    if (bootPending) {
+                        stopBootWait()
+                    } else {
+                        ServiceCompat.stopForeground(this@DownloadService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
                     return@collect
                 }
+                bootPending = false
+                bootJob?.cancel()
+                bootJob = null
                 val task = tasks.firstOrNull { it.id == state.activeTaskId }
                 val manager = getSystemService(NotificationManager::class.java)
                 manager.notify(NOTIFICATION_ID, buildNotification(task, state))
             }
         }
 
+        if (bootResume) watchBootResume(container)
+
         return START_NOT_STICKY
+    }
+
+    /**
+     * Boot resume. The process was started by [BootReceiver]; the engine's existing
+     * connectivity auto-resume decides whether anything actually runs (it honors user
+     * pauses, system pauses, consent and budgets). This only keeps the service alive
+     * while waiting for the network, and stops it promptly when there is nothing to
+     * resume or the grace period expires.
+     */
+    private fun watchBootResume(container: AppContainer) {
+        bootJob?.cancel()
+        bootJob = scope.launch {
+            container.ready.await()
+            val hasWork = container.engine.state.value.activeTaskId != null ||
+                container.repo.tasks.value.any { DownloadLifecycle.isBootResumeCandidate(it) }
+            if (!hasWork) {
+                stopBootWait()
+                return@launch
+            }
+            val remaining = (bootDeadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            delay(remaining)
+            if (bootPending && container.engine.state.value.activeTaskId == null) stopBootWait()
+        }
+    }
+
+    private fun stopBootWait() {
+        bootPending = false
+        bootJob?.cancel()
+        bootJob = null
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     override fun onDestroy() {
         collector?.cancel()
+        bootJob?.cancel()
         scope.cancel()
         runCatching { (application as NetFusionApp).container.links.setServiceActive(false) }
         super.onDestroy()
@@ -179,6 +252,20 @@ class DownloadService : Service() {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
+    /** Foreground notice shown while a boot-started service waits for interrupted work. */
+    private fun buildBootNotification(): android.app.Notification =
+        NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_download)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(getString(R.string.notification_boot_resume))
+            .setContentIntent(openAppIntent())
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .build()
+
     private fun buildNotification(task: DownloadTask?, state: EngineState?): android.app.Notification {
         val openApp = openAppIntent()
 
@@ -238,10 +325,23 @@ class DownloadService : Service() {
         const val ACTION_SIMULATE_BUDGET_TIMEOUT =
             "com.dzynova.netfusion.action.SIMULATE_BUDGET_TIMEOUT"
 
+        /** Boot receiver entry point: hold the process while interrupted tasks resume. */
+        const val ACTION_BOOT_RESUME = "com.dzynova.netfusion.action.BOOT_RESUME"
+
+        /** How long a boot-started service waits for a usable link before standing down. */
+        private const val BOOT_RESUME_WAIT_MS = 60_000L
+
         fun start(context: Context) {
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, DownloadService::class.java),
+            )
+        }
+
+        fun startBootResume(context: Context) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, DownloadService::class.java).setAction(ACTION_BOOT_RESUME),
             )
         }
 

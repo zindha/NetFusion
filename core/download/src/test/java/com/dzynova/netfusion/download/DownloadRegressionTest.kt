@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.net.Network
 import com.dzynova.netfusion.model.Chunk
+import com.dzynova.netfusion.model.DownloadLifecycle
 import com.dzynova.netfusion.model.DownloadStatus
 import com.dzynova.netfusion.model.DownloadTask
 import com.dzynova.netfusion.model.Transport
@@ -86,6 +87,29 @@ class DownloadRegressionTest {
             withTimeout(2000) { repo.tasks.first { it.single().status == DownloadStatus.QUEUED } }
             Unit
         } finally { scope.cancel(); root.deleteRecursively() }
+    }
+
+    @Test fun `process restart restores interrupted tasks as boot-resumable`() = runBlocking {
+        val root = kotlin.io.path.createTempDirectory("boot-resume").toFile()
+        try {
+            val context = testContext(root)
+            val before = DownloadRepository(context)
+            before.add(DownloadTask(id = "interrupted", status = DownloadStatus.DOWNLOADING))
+            before.add(DownloadTask(id = "user-paused", status = DownloadStatus.PAUSED))
+
+            val after = DownloadRepository(context)
+            after.load()
+
+            val interrupted = requireNotNull(after.find("interrupted"))
+            assertEquals(DownloadStatus.PAUSED, interrupted.status)
+            assertTrue(interrupted.autoResume)
+            assertTrue(DownloadLifecycle.isBootResumeCandidate(interrupted))
+
+            val userPaused = requireNotNull(after.find("user-paused"))
+            assertEquals(DownloadStatus.PAUSED, userPaused.status)
+            assertFalse(userPaused.autoResume)
+            assertFalse(DownloadLifecycle.isBootResumeCandidate(userPaused))
+        } finally { root.deleteRecursively() }
     }
 
     @Test fun `startup clears yesterday counters from memory and disk`() {

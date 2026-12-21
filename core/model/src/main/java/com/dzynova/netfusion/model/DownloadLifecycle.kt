@@ -75,6 +75,24 @@ object DownloadLifecycle {
         else -> false
     }
 
+    /**
+     * True when this task is a candidate for automatic resume after a reboot: it was
+     * interrupted or failed transiently ([autoResume]), was not paused by the system
+     * ([PauseReason], which requires an explicit resume), and is either resting or
+     * already queued/running as a result of the auto-resume.
+     */
+    fun isBootResumeCandidate(task: DownloadTask): Boolean {
+        if (!task.autoResume || PauseReason.isSystem(task.error)) return false
+        return when (task.status) {
+            DownloadStatus.PAUSED,
+            DownloadStatus.FAILED,
+            DownloadStatus.QUEUED,
+            DownloadStatus.DOWNLOADING,
+            DownloadStatus.PROBING -> true
+            else -> false
+        }
+    }
+
     /** A task that never finished and can be safely resumed after a process death. */
     fun isResumableAfterRestart(status: DownloadStatus): Boolean = when (status) {
         DownloadStatus.DOWNLOADING, DownloadStatus.PROBING, DownloadStatus.QUEUED -> true
