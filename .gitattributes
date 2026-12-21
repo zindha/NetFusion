@@ -1,0 +1,21 @@
+# Normalize line endings: text files LF in the repo, binaries untouched.
+* text=auto eol=lf
+
+# The Gradle wrapper and shell scripts must keep LF so ./gradlew works on macOS/Linux.
+gradlew text eol=lf
+*.sh    text eol=lf
+
+# Windows launchers stay CRLF.
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+
+# Binary assets — never convert.
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.webp binary
+*.gif  binary
+*.ico  binary
+*.jar  binary
+*.jks  binary
+*.keystore binary

@@ -1,0 +1,399 @@
+package com.dzynova.netfusion.download
+
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import android.net.Network
+import com.dzynova.netfusion.model.Chunk
+import com.dzynova.netfusion.model.DownloadStatus
+import com.dzynova.netfusion.model.DownloadTask
+import com.dzynova.netfusion.model.Transport
+import com.dzynova.netfusion.net.AvailableLink
+import com.dzynova.netfusion.net.LinkProvider
+import com.dzynova.netfusion.net.TrafficLedger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
+import java.time.LocalDate
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
+
+/** Exercises the production engine with real HTTP and file I/O; Android services are absent on the JVM. */
+class DownloadRegressionTest {
+    @Test fun `cellular fallback requires consent even without Wi-Fi`() {
+        val engine = allocate(DownloadEngine::class.java)
+        val link = link(Transport.CELLULAR, OkHttpClient())
+        val method = DownloadEngine::class.java.getDeclaredMethod("linkIsUsableForAutoResume",
+            AvailableLink::class.java, AppSettings::class.java, Map::class.java).apply { isAccessible = true }
+        assertEquals(false, method.invoke(engine, link, AppSettings(), mapOf(link.id to link)))
+    }
+
+    @Test fun `initial connectivity observation preserves manual pause`() = runBlocking {
+        val root = kotlin.io.path.createTempDirectory("pause-regression").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val context = testContext(root)
+            val repo = DownloadRepository(context)
+            repo.add(DownloadTask(id = "paused", status = DownloadStatus.PAUSED))
+            val engine = DownloadEngine(context, repo, provider(link(Transport.WIFI, OkHttpClient())),
+                TrafficLedger(context), SettingsStore(context), scope)
+            DownloadEngine::class.java.getDeclaredMethod("watchConnectivity").apply {
+                isAccessible = true
+                invoke(engine)
+            }
+            assertNull(withTimeoutOrNull(300) { repo.tasks.first { tasks ->
+                tasks.any { it.id == "paused" && it.status != DownloadStatus.PAUSED }
+            } })
+            assertEquals(DownloadStatus.PAUSED, repo.find("paused")?.status)
+        } finally { scope.cancel(); root.deleteRecursively() }
+    }
+
+    @Test fun `connectivity resumes interrupted tasks`() = runBlocking {
+        val root = kotlin.io.path.createTempDirectory("resume-regression").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val context = testContext(root)
+            val repo = DownloadRepository(context)
+            repo.add(DownloadTask(id = "interrupted", status = DownloadStatus.PAUSED, autoResume = true))
+            val engine = DownloadEngine(context, repo, provider(link(Transport.WIFI, OkHttpClient())),
+                TrafficLedger(context), SettingsStore(context), scope)
+            DownloadEngine::class.java.getDeclaredMethod("watchConnectivity").apply {
+                isAccessible = true; invoke(engine)
+            }
+            withTimeout(2000) { repo.tasks.first { it.single().status == DownloadStatus.QUEUED } }
+            Unit
+        } finally { scope.cancel(); root.deleteRecursively() }
+    }
+
+    @Test fun `startup clears yesterday counters from memory and disk`() {
+        val values = mutableMapOf<String, Any>("day" to LocalDate.now().minusDays(1).toEpochDay(),
+            "bytes_today_cellular" to 999L)
+        val context = testContext(traffic = values)
+        val ledger = TrafficLedger(context)
+        assertEquals(0L, ledger.bytesToday("cellular"))
+        ledger.flush()
+        assertEquals(0L, TrafficLedger(context).bytesToday("cellular"))
+    }
+
+    @Test fun `same day usage survives process restart`() {
+        val values = mutableMapOf<String, Any>("day" to LocalDate.now().toEpochDay(),
+            "bytes_today_cellular" to 999L)
+        assertEquals(999L, TrafficLedger(testContext(traffic = values)).bytesToday("cellular"))
+    }
+
+    @Test fun `concurrent read reservations cannot overspend a shared budget`() {
+        val ledger = TrafficLedger(testContext())
+        val first = ledger.reserveRead("cellular", 800, 1024)
+        val second = ledger.reserveRead("cellular", 800, 1024)
+        assertEquals(800, first.bytes)
+        assertEquals(224, second.bytes)
+        first.complete(400)
+        second.complete(224)
+        val third = ledger.reserveRead("cellular", 800, 1024)
+        assertEquals(400, third.bytes)
+        third.complete(400)
+        val exhausted = ledger.reserveRead("cellular", 1, 1024)
+        assertEquals(0, exhausted.bytes)
+        exhausted.complete(0)
+        assertEquals(1024L, ledger.bytesToday("cellular"))
+    }
+
+    @Test fun `disabling a link stops the next body read`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, _, ledger, settings, _, _ ->
+            settings.setWifiEnabled(false)
+            val failure = runCatching {
+                invokeSuspend(engine, "readFromLink", "DATA".byteInputStream(), ByteArray(4), 4,
+                    link(Transport.WIFI, serverClient))
+            }.exceptionOrNull()
+            assertTrue(failure is IOException)
+            assertEquals(0L, ledger.bytesToday("wifi"))
+        }
+    }
+
+    @Test fun `large read pays for all bytes at low rate`() = runBlocking {
+        assertNull(withTimeoutOrNull(200) { RateGate(1024).acquire(65536); true })
+    }
+
+    @Test fun `single stream stops at budget and removes incomplete output`() = runBlocking {
+        withEngine(Transport.CELLULAR) { engine, repo, ledger, settings, server, root ->
+            settings.setCellularAssist(true)
+            settings.setCellularDailyBudget(1024)
+            server.enqueue(MockResponse().setBody("X".repeat(65536)))
+            val task = DownloadTask(id = "budget", url = server.url("/file").toString(),
+                fileName = "budget.bin", totalBytes = 65536, supportsRanges = false)
+            repo.add(task)
+            val failure = runCatching { invokeSuspend(engine, "runSingleStream", task) }.exceptionOrNull()
+            assertTrue("Transfer should stop at its budget: $failure", failure is IOException)
+            assertEquals(1024L, ledger.bytesToday("cellular"))
+            assertNotEquals(DownloadStatus.COMPLETED, repo.find(task.id)?.status)
+            assertFalse(File(root, "downloads/budget.part").exists())
+        }
+    }
+
+    @Test fun `exact budget permits a complete single stream`() = runBlocking {
+        withEngine(Transport.CELLULAR) { engine, repo, ledger, settings, server, _ ->
+            settings.setCellularAssist(true)
+            settings.setCellularDailyBudget(4)
+            server.enqueue(MockResponse().setBody("DATA"))
+            val task = DownloadTask(id = "exact", url = server.url("/file").toString(),
+                fileName = "exact.bin", totalBytes = 4, supportsRanges = false)
+            repo.add(task)
+            invokeSuspend(engine, "runSingleStream", task)
+            assertEquals(DownloadStatus.COMPLETED, repo.find(task.id)?.status)
+            assertEquals(4L, ledger.bytesToday("cellular"))
+        }
+    }
+
+    @Test fun `changed last modified rejects bytes before writing`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, _, _, _, server, root ->
+            server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 0-3/4")
+                .setHeader("Last-Modified", "Tue, 02 Jan 2024 00:00:00 GMT").setBody("NEW!"))
+            val task = DownloadTask(id = "changed", url = server.url("/file").toString(), totalBytes = 4,
+                lastModified = "Mon, 01 Jan 2024 00:00:00 GMT")
+            val file = File(root, "chunk")
+            RandomAccessFile(file, "rw").channel.use { channel ->
+                val failure = runCatching {
+                    invokeSuspend(engine, "fetchChunk", task, link(Transport.WIFI, serverClient), Chunk(0, 0, 3),
+                        channel, AtomicLong(), ConcurrentHashMap<String, AtomicLong>(), emptyMap<String, RateGate>(),
+                        null, ConcurrentHashMap<Int, Long>(), emptyMap<Int, Long>())
+                }.exceptionOrNull()
+                assertTrue("Changed representation must fail: $failure", failure is RemoteChangedException)
+            }
+            assertEquals(0L, file.length())
+            assertEquals(task.lastModified, server.takeRequest().getHeader("If-Range"))
+        }
+    }
+
+    @Test fun `ranged worker cannot read past the daily budget`() = runBlocking {
+        withEngine(Transport.CELLULAR) { engine, _, ledger, settings, server, root ->
+            settings.setCellularAssist(true)
+            settings.setCellularDailyBudget(1024)
+            server.enqueue(MockResponse().setResponseCode(206)
+                .setHeader("Content-Range", "bytes 0-65535/65536").setBody("X".repeat(65536)))
+            val task = DownloadTask(id = "range-budget", url = server.url("/file").toString(), totalBytes = 65536)
+            val file = File(root, "chunk")
+            RandomAccessFile(file, "rw").channel.use { channel ->
+                val failure = runCatching {
+                    invokeSuspend(engine, "fetchChunk", task, link(Transport.CELLULAR, serverClient), Chunk(0, 0, 65535),
+                        channel, AtomicLong(), ConcurrentHashMap<String, AtomicLong>(), emptyMap<String, RateGate>(),
+                        null, ConcurrentHashMap<Int, Long>(), emptyMap<Int, Long>())
+                }.exceptionOrNull()
+                assertTrue(failure is IOException)
+            }
+            assertEquals(1024L, ledger.bytesToday("cellular"))
+            assertEquals(1024L, file.length())
+        }
+    }
+
+    @Test fun `unchanged last modified allows the complete range`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, _, _, _, server, root ->
+            val modified = "Mon, 01 Jan 2024 00:00:00 GMT"
+            server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 0-3/4")
+                .setHeader("Last-Modified", modified).setBody("DATA"))
+            val task = DownloadTask(id = "unchanged", url = server.url("/file").toString(), totalBytes = 4,
+                lastModified = modified)
+            val file = File(root, "chunk")
+            RandomAccessFile(file, "rw").channel.use { channel ->
+                invokeSuspend(engine, "fetchChunk", task, link(Transport.WIFI, serverClient), Chunk(0, 0, 3),
+                    channel, AtomicLong(), ConcurrentHashMap<String, AtomicLong>(), emptyMap<String, RateGate>(),
+                    null, ConcurrentHashMap<Int, Long>(), emptyMap<Int, Long>())
+            }
+            assertEquals("DATA", file.readText())
+        }
+    }
+
+    @Test fun `remote change removes saved output and forces a new probe`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, repo, _, _, server, root ->
+            server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 0-3/4")
+                .setHeader("ETag", "\"new\"").setBody("NEW!"))
+            val task = DownloadTask(id = "remote-change", url = server.url("/file").toString(), totalBytes = 4,
+                chunkSize = 4, totalChunks = 1, etag = "\"old\"")
+            repo.add(task)
+            invokeSuspend(engine, "runTask", task)
+            val failed = requireNotNull(repo.find(task.id))
+            assertEquals(DownloadStatus.FAILED, failed.status)
+            assertEquals(0L, failed.totalBytes)
+            assertNull(failed.etag)
+            assertFalse(File(root, "downloads/remote-change.part").exists())
+            assertFalse(File(root, "downloads/remote-change.nfmeta").exists())
+        }
+    }
+
+    @Test fun `failed single stream removes its temporary output`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, repo, _, _, server, root ->
+            server.enqueue(MockResponse().setResponseCode(403))
+            val task = DownloadTask(id = "failed-stream", url = server.url("/file").toString(),
+                fileName = "failed.bin", totalBytes = 4, supportsRanges = false)
+            repo.add(task)
+            assertTrue(runCatching { invokeSuspend(engine, "runSingleStream", task) }.exceptionOrNull() is IOException)
+            assertFalse(File(root, "downloads/failed-stream.part").exists())
+            assertNull(repo.find(task.id)?.localPath)
+        }
+    }
+
+    @Test fun `browser session reaches probe and transfer without being persisted`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, repo, _, _, server, root ->
+            val modified = "Mon, 01 Jan 2024 00:00:00 GMT"
+            server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 0-0/4")
+                .setHeader("Last-Modified", modified).setBody("D"))
+            server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 0-3/4")
+                .setHeader("Last-Modified", modified).setBody("DATA"))
+            val url = server.url("/file").toString()
+            val task = engine.submit(url, DownloadRequestContext(url, "session=test-only-secret", "Browser/123"))
+            invokeSuspend(engine, "runTask", task)
+            assertEquals(DownloadStatus.COMPLETED, repo.find(task.id)?.status)
+            assertEquals("DATA", File(requireNotNull(repo.find(task.id)?.localPath)).readText())
+            repeat(2) {
+                val request = server.takeRequest()
+                assertEquals("session=test-only-secret", request.getHeader("Cookie"))
+                assertEquals("Browser/123", request.getHeader("User-Agent"))
+            }
+            assertFalse(File(root, "downloads.json").readText().contains("test-only-secret"))
+        }
+    }
+
+    @Test fun `cancelling a blocked single stream closes the socket and removes output`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, repo, ledger, _, server, root ->
+            server.enqueue(MockResponse().setBody("X".repeat(65536)).throttleBody(1024, 5, TimeUnit.SECONDS))
+            val task = DownloadTask(id = "cancel-stream", url = server.url("/file").toString(),
+                fileName = "cancel.bin", totalBytes = 65536, supportsRanges = false)
+            repo.add(task)
+            val transfer = launch(Dispatchers.IO) { invokeSuspend(engine, "runSingleStream", task) }
+            try {
+                withTimeout(2000) { while (ledger.bytesToday("wifi") == 0L) delay(10) }
+                // The next socket read is blocked while the server throttles the response.
+                withTimeout(1500) { transfer.cancelAndJoin() }
+                assertFalse(File(root, "downloads/cancel-stream.part").exists())
+            } finally { transfer.cancel() }
+        }
+    }
+
+    @Test fun `redirect guard blocks loopback before the target receives a request`() {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", server.url("/private")))
+            server.enqueue(MockResponse().setBody("should never be requested"))
+            val field = Class.forName("com.dzynova.netfusion.net.LinkProviderKt")
+                .getDeclaredField("redirectGuard").apply { isAccessible = true }
+            val guard = field.get(null) as Interceptor
+            val client = OkHttpClient.Builder().addNetworkInterceptor(guard).build()
+            try {
+                val failure = runCatching {
+                    client.newCall(Request.Builder().url(server.url("/entry")).build()).execute().use { it.body?.string() }
+                }.exceptionOrNull()
+                assertTrue("Redirect should fail: $failure", failure is IOException)
+                assertEquals(1, server.requestCount)
+            } finally { closeClient(client) }
+        }
+    }
+
+    private lateinit var serverClient: OkHttpClient
+
+    private suspend fun withEngine(transport: Transport, block: suspend (DownloadEngine, DownloadRepository,
+        TrafficLedger, SettingsStore, MockWebServer, File) -> Unit) {
+        val root = kotlin.io.path.createTempDirectory("download-regression").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val client = OkHttpClient()
+        serverClient = client
+        try {
+            MockWebServer().use { server ->
+                server.start()
+                val context = testContext(root)
+                val repo = DownloadRepository(context)
+                val ledger = TrafficLedger(context)
+                val settings = SettingsStore(context)
+                val engine = DownloadEngine(context, repo, provider(link(transport, client)), ledger, settings, scope)
+                block(engine, repo, ledger, settings, server, root)
+            }
+        } finally { scope.cancel(); closeClient(client); root.deleteRecursively() }
+    }
+
+    private fun link(transport: Transport, client: OkHttpClient) = AvailableLink(
+        if (transport == Transport.CELLULAR) "cellular" else "wifi", transport.name, transport,
+        allocate(Network::class.java), transport == Transport.CELLULAR, true, 0, 0, client)
+
+    private fun provider(link: AvailableLink): LinkProvider {
+        val result = allocate(LinkProvider::class.java)
+        val flow = MutableStateFlow(mapOf(link.id to link))
+        listOf("_links", "links").forEach { name ->
+            LinkProvider::class.java.getDeclaredField(name).apply { isAccessible = true; set(result, flow) }
+        }
+        return result
+    }
+
+    private suspend fun invokeSuspend(target: Any, name: String, vararg args: Any?): Any? =
+        suspendCoroutineUninterceptedOrReturn { continuation ->
+            val method = target.javaClass.declaredMethods.single { it.name == name }.apply { isAccessible = true }
+            try { method.invoke(target, *args, continuation) }
+            catch (failure: InvocationTargetException) { throw failure.targetException }
+        }
+
+    private fun <T> allocate(type: Class<T>): T {
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val unsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        return requireNotNull(type.cast(unsafeClass.getMethod("allocateInstance", Class::class.java).invoke(unsafe, type)))
+    }
+
+    private fun closeClient(client: OkHttpClient) {
+        client.connectionPool.evictAll()
+        client.dispatcher.executorService.shutdown()
+    }
+
+    private fun testContext(root: File? = null, traffic: MutableMap<String, Any> = mutableMapOf()): Context {
+        val stores = mutableMapOf("netfusion_traffic" to traffic)
+        return object : ContextWrapper(null) {
+            override fun getFilesDir(): File = requireNotNull(root)
+            override fun getExternalFilesDir(type: String?): File? = root
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+                val values = stores.getOrPut(name) { mutableMapOf() }
+                val editor = Proxy.newProxyInstance(SharedPreferences.Editor::class.java.classLoader,
+                    arrayOf(SharedPreferences.Editor::class.java)) { proxy, method, args ->
+                    when (method.name) {
+                        "putLong", "putBoolean", "putString", "putInt", "putFloat", "putStringSet" -> {
+                            if (args!![1] == null) values.remove(args[0]) else values[args[0] as String] = args[1]
+                            proxy
+                        }
+                        "clear" -> { values.clear(); proxy }
+                        "remove" -> { values.remove(args!![0]); proxy }
+                        "apply" -> null
+                        "commit" -> true
+                        else -> null
+                    }
+                } as SharedPreferences.Editor
+                return Proxy.newProxyInstance(SharedPreferences::class.java.classLoader,
+                    arrayOf(SharedPreferences::class.java)) { _, method, args ->
+                    when (method.name) {
+                        "edit" -> editor
+                        "getAll" -> values.toMap()
+                        "contains" -> values.containsKey(args!![0])
+                        "getLong", "getBoolean", "getString", "getInt", "getFloat", "getStringSet" -> values[args!![0]] ?: args[1]
+                        else -> null
+                    }
+                } as SharedPreferences
+            }
+        }
+    }
+}

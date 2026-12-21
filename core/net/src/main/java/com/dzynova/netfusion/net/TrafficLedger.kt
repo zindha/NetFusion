@@ -1,0 +1,144 @@
+package com.dzynova.netfusion.net
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.time.LocalDate
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Per-link byte accounting. Counted by the transfer engine (not TrafficStats, which
+ * cannot attribute a socket to a link when two are active).
+ */
+internal fun flushIfDirty(dirty: AtomicBoolean, persist: () -> Unit) {
+    if (dirty.compareAndSet(true, false)) {
+        persist()
+    }
+}
+
+class TrafficLedger(context: Context) {
+
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("netfusion_traffic", Context.MODE_PRIVATE)
+
+    private val counters = ConcurrentHashMap<String, AtomicLong>()
+    private val day = AtomicLong(0L)
+    private val _today = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val today: StateFlow<Map<String, Long>> = _today.asStateFlow()
+
+    private val dirty = AtomicBoolean(false)
+    private val reservations = mutableMapOf<String, Long>()
+
+    init {
+        day.set(prefs.getLong(KEY_DAY, 0L))
+        reloadFromPrefs()
+        rollIfNeeded()
+    }
+
+    @Synchronized
+    fun add(linkId: String, bytes: Long) {
+        if (bytes <= 0) return
+        rollIfNeeded()
+        counters.getOrPut(linkId) { AtomicLong() }.addAndGet(bytes)
+        dirty.set(true)
+    }
+
+    @Synchronized
+    fun bytesToday(linkId: String): Long {
+        rollIfNeeded()
+        return counters[linkId]?.get() ?: 0L
+    }
+
+    /** Reserves body bytes across concurrent workers without holding a lock during I/O. */
+    @Synchronized
+    fun reserveRead(linkId: String, requested: Int, budget: Long?): ReadReservation {
+        rollIfNeeded()
+        val used = counters[linkId]?.get() ?: 0L
+        val reserved = reservations[linkId] ?: 0L
+        val available = budget?.let { (it - used - reserved).coerceAtLeast(0L) } ?: Long.MAX_VALUE
+        val allowed = minOf(requested.coerceAtLeast(0).toLong(), available).toInt()
+        reservations[linkId] = reserved + allowed
+        return ReadReservation(linkId, day.get(), allowed)
+    }
+
+    inner class ReadReservation internal constructor(
+        private val linkId: String,
+        private val epochDay: Long,
+        val bytes: Int,
+    ) {
+        private var completed = false
+
+        fun complete(actualBytes: Int) = synchronized(this@TrafficLedger) {
+            check(!completed)
+            require(actualBytes in 0..bytes)
+            completed = true
+            rollIfNeeded()
+            if (epochDay == day.get()) {
+                reservations[linkId] = ((reservations[linkId] ?: 0L) - bytes).coerceAtLeast(0L)
+            }
+            add(linkId, actualBytes.toLong())
+        }
+    }
+
+    /** Publishes the counters to the UI and persists them. Called a few times per second. */
+    @Synchronized
+    fun flush() {
+        rollIfNeeded()
+        val snapshot = counters.mapValues { it.value.get() }
+        _today.value = snapshot
+        flushIfDirty(dirty) {
+            val editor = prefs.edit()
+            snapshot.forEach { (id, value) -> editor.putLong(key(id), value) }
+            editor.apply()
+        }
+    }
+
+    @Synchronized
+    fun resetToday() {
+        rollIfNeeded()
+        counters.clear()
+        day.set(LocalDate.now().toEpochDay())
+        prefs.edit().clear().putLong(KEY_DAY, day.get()).apply()
+        dirty.set(false)
+        _today.value = emptyMap()
+    }
+
+    private fun rollIfNeeded() {
+        val todayEpoch = LocalDate.now().toEpochDay()
+        if (day.get() != todayEpoch) {
+            day.set(todayEpoch)
+            counters.clear()
+            reservations.clear()
+            dirty.set(true)
+            prefs.edit().clear().putLong(KEY_DAY, todayEpoch).apply()
+        }
+    }
+
+    private fun reloadFromPrefs() {
+        val storedDay = prefs.getLong(KEY_DAY, 0L)
+        if (storedDay != LocalDate.now().toEpochDay()) {
+            _today.value = emptyMap()
+            return
+        }
+        val values = mutableMapOf<String, Long>()
+        prefs.all.forEach { (k, v) ->
+            if (k.startsWith(PREFIX) && v is Long) {
+                val id = k.removePrefix(PREFIX)
+                counters.getOrPut(id) { AtomicLong() }.set(v)
+                values[id] = v
+            }
+        }
+        _today.value = values
+    }
+
+    private fun key(id: String) = PREFIX + id
+
+    private companion object {
+        const val KEY_DAY = "day"
+        const val PREFIX = "bytes_today_"
+    }
+}

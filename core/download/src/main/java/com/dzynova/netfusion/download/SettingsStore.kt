@@ -1,0 +1,121 @@
+package com.dzynova.netfusion.download
+
+import android.content.Context
+import com.dzynova.netfusion.model.LinkIds
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+data class AppSettings(
+    val cellularAssist: Boolean = false,
+    val wifiEnabled: Boolean = true,
+    val cellularEnabled: Boolean = true,
+    val cellularConsent: Boolean = false,
+    /**
+     * True: cellular is a boost lane that joins only when Wi-Fi stays slow.
+     * False: cellular fetches from the first byte alongside Wi-Fi.
+     */
+    val cellularBoostOnly: Boolean = true,
+    val wifiCapBytesPerSecond: Long? = null,
+    val cellularCapBytesPerSecond: Long? = null,
+    val cellularDailyBudgetBytes: Long? = null,
+    val globalCapBytesPerSecond: Long? = null,
+    val notifications: Boolean = true,
+) {
+    fun isEnabled(linkId: String): Boolean = when (linkId) {
+        LinkIds.WIFI -> wifiEnabled
+        LinkIds.CELLULAR -> cellularEnabled
+        else -> true
+    }
+
+    fun capFor(linkId: String): Long? = when (linkId) {
+        LinkIds.WIFI -> wifiCapBytesPerSecond
+        LinkIds.CELLULAR -> cellularCapBytesPerSecond
+        else -> null
+    }
+}
+
+class SettingsStore(context: Context) {
+
+    private val prefs = context.getSharedPreferences("netfusion_settings", Context.MODE_PRIVATE)
+
+    private val _settings = MutableStateFlow(read())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    fun setCellularAssist(enabled: Boolean) = update {
+        it.copy(cellularAssist = enabled, cellularConsent = it.cellularConsent || enabled)
+    }
+
+    fun setWifiEnabled(enabled: Boolean) = update { it.copy(wifiEnabled = enabled) }
+
+    fun setCellularEnabled(enabled: Boolean) = update { it.copy(cellularEnabled = enabled) }
+
+    fun setCellularBoostOnly(boostOnly: Boolean) = update { it.copy(cellularBoostOnly = boostOnly) }
+
+    fun setWifiCap(bytesPerSecond: Long?) = update { it.copy(wifiCapBytesPerSecond = bytesPerSecond) }
+
+    fun setCellularCap(bytesPerSecond: Long?) =
+        update { it.copy(cellularCapBytesPerSecond = bytesPerSecond) }
+
+    fun setCellularDailyBudget(bytes: Long?) =
+        update { it.copy(cellularDailyBudgetBytes = bytes) }
+
+    fun setGlobalCap(bytesPerSecond: Long?) =
+        update { it.copy(globalCapBytesPerSecond = bytesPerSecond) }
+
+    fun setNotifications(enabled: Boolean) = update { it.copy(notifications = enabled) }
+
+    private fun update(transform: (AppSettings) -> AppSettings) {
+        val next = transform(_settings.value)
+        _settings.value = next
+        write(next)
+    }
+
+    private fun write(value: AppSettings) {
+        prefs.edit()
+            .putBoolean(KEY_CELLULAR_ASSIST, value.cellularAssist)
+            .putBoolean(KEY_WIFI_ENABLED, value.wifiEnabled)
+            .putBoolean(KEY_CELLULAR_ENABLED, value.cellularEnabled)
+            .putBoolean(KEY_CELLULAR_CONSENT, value.cellularConsent)
+            .putBoolean(KEY_CELLULAR_BOOST_ONLY, value.cellularBoostOnly)
+            .putLongOrRemove(KEY_WIFI_CAP, value.wifiCapBytesPerSecond)
+            .putLongOrRemove(KEY_CELLULAR_CAP, value.cellularCapBytesPerSecond)
+            .putLongOrRemove(KEY_CELLULAR_BUDGET, value.cellularDailyBudgetBytes)
+            .putLongOrRemove(KEY_GLOBAL_CAP, value.globalCapBytesPerSecond)
+            .putBoolean(KEY_NOTIFICATIONS, value.notifications)
+            .apply()
+    }
+
+    private fun read(): AppSettings = AppSettings(
+        cellularAssist = prefs.getBoolean(KEY_CELLULAR_ASSIST, false),
+        wifiEnabled = prefs.getBoolean(KEY_WIFI_ENABLED, true),
+        cellularEnabled = prefs.getBoolean(KEY_CELLULAR_ENABLED, true),
+        cellularConsent = prefs.getBoolean(KEY_CELLULAR_CONSENT, false),
+        cellularBoostOnly = prefs.getBoolean(KEY_CELLULAR_BOOST_ONLY, true),
+        wifiCapBytesPerSecond = prefs.getLongOrNull(KEY_WIFI_CAP),
+        cellularCapBytesPerSecond = prefs.getLongOrNull(KEY_CELLULAR_CAP),
+        cellularDailyBudgetBytes = prefs.getLongOrNull(KEY_CELLULAR_BUDGET),
+        globalCapBytesPerSecond = prefs.getLongOrNull(KEY_GLOBAL_CAP),
+        notifications = prefs.getBoolean(KEY_NOTIFICATIONS, true),
+    )
+
+    private fun android.content.SharedPreferences.getLongOrNull(key: String): Long? =
+        if (contains(key)) getLong(key, 0L).takeIf { it > 0L } else null
+
+    private fun android.content.SharedPreferences.Editor.putLongOrRemove(key: String, value: Long?):
+        android.content.SharedPreferences.Editor =
+        if (value != null && value > 0L) putLong(key, value) else remove(key)
+
+    private companion object {
+        const val KEY_CELLULAR_ASSIST = "cellular_assist"
+        const val KEY_WIFI_ENABLED = "wifi_enabled"
+        const val KEY_CELLULAR_ENABLED = "cellular_enabled"
+        const val KEY_CELLULAR_CONSENT = "cellular_consent"
+        const val KEY_CELLULAR_BOOST_ONLY = "cellular_boost_only"
+        const val KEY_WIFI_CAP = "wifi_cap"
+        const val KEY_CELLULAR_CAP = "cellular_cap"
+        const val KEY_CELLULAR_BUDGET = "cellular_daily_budget"
+        const val KEY_GLOBAL_CAP = "global_cap"
+        const val KEY_NOTIFICATIONS = "notifications"
+    }
+}

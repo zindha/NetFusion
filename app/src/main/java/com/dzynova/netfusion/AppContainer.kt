@@ -1,0 +1,80 @@
+package com.dzynova.netfusion
+
+import android.content.Context
+import com.dzynova.netfusion.download.DownloadEngine
+import com.dzynova.netfusion.download.DownloadRepository
+import com.dzynova.netfusion.download.SettingsStore
+import com.dzynova.netfusion.model.PauseReason
+import com.dzynova.netfusion.net.LinkProvider
+import com.dzynova.netfusion.net.TrafficLedger
+import com.dzynova.netfusion.service.DownloadService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+
+/** Manual composition root. One per process. */
+class AppContainer(context: Context) {
+
+    private val appContext = context.applicationContext
+
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    val ledger = TrafficLedger(appContext)
+    val settings = SettingsStore(appContext)
+    val links = LinkProvider(appContext, scope)
+    val repo = DownloadRepository(appContext)
+    val engine = DownloadEngine(appContext, repo, links, ledger, settings, scope)
+
+    init {
+        links.start()
+        links.setCellularAssist(settings.settings.value.cellularAssist)
+
+        scope.launch {
+            repo.load()
+            engine.start()
+        }
+
+        scope.launch {
+            settings.settings
+                .map { it.cellularAssist }
+                .distinctUntilChanged()
+                .collect { links.setCellularAssist(it) }
+        }
+
+        // Keep the foreground service exactly while a task is active.
+        scope.launch {
+            engine.state
+                .map { it.activeTaskId != null }
+                .distinctUntilChanged()
+                .collect { running ->
+                    if (running) startTransferService() else DownloadService.stop(appContext)
+                }
+        }
+
+        scope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(5_000)
+                ledger.flush()
+            }
+        }
+    }
+
+    /**
+     * Starts the transfer service, and pauses instead of running unsupervised when Android
+     * refuses the start — [ForegroundServiceStartNotAllowedException] (an
+     * [IllegalStateException]) when the app is in the background or the daily `dataSync`
+     * budget is spent, or a [SecurityException] when the service type is not allowed.
+     * A transfer that outlives its service has no notification and can be killed at will.
+     */
+    private fun startTransferService() {
+        val failure = runCatching { DownloadService.start(appContext) }.exceptionOrNull() ?: return
+        if (failure is IllegalStateException || failure is SecurityException) {
+            engine.state.value.activeTaskId?.let { id ->
+                engine.pauseForSystem(id, PauseReason.SERVICE_REFUSED)
+            }
+        }
+    }
+}

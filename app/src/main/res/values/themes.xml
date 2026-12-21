@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Base.Theme.NetFusion" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/background</item>
+        <item name="android:statusBarColor">@color/background</item>
+        <item name="android:navigationBarColor">@color/background</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+    <style name="Theme.NetFusion" parent="Base.Theme.NetFusion" />
+
+    <!-- Splash screen while the first frame is drawn. The round app mark sits on
+         the plain app background; the platform (or the compat layer on API < 31)
+         masks the icon to the central circle. -->
+    <style name="Base.Theme.NetFusion.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_logo</item>
+        <item name="postSplashScreenTheme">@style/Theme.NetFusion</item>
+        <item name="android:statusBarColor">@color/background</item>
+        <item name="android:navigationBarColor">@color/background</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+    <style name="Theme.NetFusion.Splash" parent="Base.Theme.NetFusion.Splash" />
+</resources>

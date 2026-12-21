@@ -1,0 +1,377 @@
+package com.dzynova.netfusion.ui
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.dzynova.netfusion.BuildConfig
+import com.dzynova.netfusion.R
+import com.dzynova.netfusion.download.AppSettings
+import java.io.File
+
+@Composable
+fun SettingsScreen(
+    settings: AppSettings,
+    onNotifications: (Boolean) -> Unit,
+    onResetTraffic: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val privacyUrl = stringResource(R.string.privacy_policy_url)
+    val downloadsFolder = remember(context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            "Internal storage/Download/NetFusion"
+        } else {
+            val dir = context.getExternalFilesDir(null)?.let { File(it, "downloads") }
+                ?: File(context.filesDir, "downloads")
+            dir.absolutePath.replace("/storage/emulated/0/", "Internal storage/")
+        }
+    }
+    var showRoutingInfo by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 18.dp, top = 12.dp, end = 18.dp, bottom = 32.dp),
+    ) {
+        item {
+            BrandBar("SETTINGS / 04")
+            Spacer(Modifier.height(16.dp))
+            Hairline()
+            Spacer(Modifier.height(18.dp))
+            Text(
+                "Set the limits.",
+                style = MaterialTheme.typography.headlineSmall,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "No account, no cloud, no server. Only the rules you set here.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+
+        item {
+            SectionHeader(title = "Interface", index = "01", trailing = "Local")
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Download notifications", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(2.dp))
+                    Text("PROGRESS WHILE A TRANSFER RUNS", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+                LineSwitch(
+                    checked = settings.notifications,
+                    onCheckedChange = onNotifications,
+                    contentDescription = "Download notifications",
+                )
+            }
+        }
+
+        item {
+            SectionHeader(title = "Data", index = "02", trailing = "On device")
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Reset today's counters", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(2.dp))
+                    Text("CLEARS PER-LINK FIGURES ON LINKS", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+                MiniButton(label = "Reset", onClick = { confirmReset = true })
+            }
+
+            Hairline()
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Downloads folder", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(3.dp))
+                    MonoText(
+                        text = downloadsFolder,
+                        size = 11.5.sp,
+                        letterSpacing = 0.4.sp,
+                        maxLines = 2,
+                    )
+                }
+            }
+            Text(
+                "Files land in the device Downloads folder under NetFusion, so any file " +
+                    "manager can reach them. NetFusion never asks for storage permission.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+
+        item {
+            SectionHeader(title = "Routing", index = "03", trailing = "Beta")
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Fusion Routing",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Badge(label = "Beta", color = colors.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text("NOT AVAILABLE IN THIS VERSION", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+                LineSwitch(
+                    checked = false,
+                    onCheckedChange = null,
+                    enabled = false,
+                    contentDescription = "Fusion Routing, not available",
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "A future optional mode would route other apps' traffic through the combined " +
+                    "links. It needs a local VPN permission prompt and is off by default. " +
+                    "Downloads work fully without it.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            MiniButton(
+                label = "What it would and would not do",
+                onClick = { showRoutingInfo = true },
+            )
+        }
+
+        item {
+            SectionHeader(title = "Privacy", index = "04", trailing = "No relay")
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Links never leave the device.",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "The download URL is sent directly to the host that serves it. No relay sees " +
+                    "it, no analytics are collected, and no account exists to tie the file to you.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+
+            Spacer(Modifier.height(14.dp))
+            Hairline()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClickLabel = "Open the privacy policy") {
+                        openUrl(context, privacyUrl)
+                    }
+                    .padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Privacy policy", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(3.dp))
+                    MonoText(
+                        text = privacyUrl.removePrefix("https://"),
+                        size = 11.sp,
+                        letterSpacing = 0.4.sp,
+                        maxLines = 1,
+                    )
+                }
+                MonoText(
+                    text = "OPEN",
+                    size = 11.5.sp,
+                    weight = FontWeight.Medium,
+                    letterSpacing = 1.4.sp,
+                    color = colors.secondary,
+                )
+            }
+            Hairline()
+        }
+
+        item {
+            SectionHeader(
+                title = "About",
+                index = "05",
+                trailing = "v${BuildConfig.VERSION_NAME}",
+            )
+
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("NetFusion", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(2.dp))
+                    MonoText("SERVERLESS CHUNK DOWNLOADER", size = 11.sp, letterSpacing = 0.3.sp, maxLines = 2)
+                }
+                MonoText(
+                    text = "MINSDK 26",
+                    size = 11.sp,
+                    letterSpacing = 1.2.sp,
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Hairline()
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "One TCP or QUIC stream cannot span two networks without a relay. NetFusion " +
+                    "splits the file instead, which keeps every byte direct.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+
+        item {
+            Spacer(Modifier.height(22.dp))
+            Text(
+                "BUILT FOR ANDROID ${android.os.Build.VERSION.RELEASE} · ${BuildConfig.VERSION_NAME}",
+                modifier = Modifier.fillMaxWidth(),
+                fontFamily = InstrumentMono,
+                fontSize = 11.sp,
+                letterSpacing = 1.sp,
+                color = colors.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+
+    if (showRoutingInfo) {
+        InstrumentInfoDialog(
+            eyebrow = "ROUTING / BETA",
+            title = "Fusion Routing",
+            body = "If it ships, it will be an optional local VPN that decides per connection " +
+                "which link to use, so video calls and app traffic can share both networks.\n\n" +
+                "What it will not do:\n" +
+                "• split one TCP or QUIC stream across both links\n" +
+                "• route through a relay or server of any kind\n" +
+                "• run without your explicit VPN permission\n" +
+                "• turn on automatically\n\n" +
+                "Until then, downloads already fuse both links.",
+            confirm = "Got it",
+            onDismiss = { showRoutingInfo = false },
+        )
+    }
+
+    if (confirmReset) {
+        InstrumentInfoDialog(
+            eyebrow = "DATA / RESET",
+            title = "Reset today's counters?",
+            body = "This clears the Wi-Fi and mobile data figures shown on the Links tab. " +
+                "Your files and downloads are not touched.",
+            confirm = "Reset",
+            dismiss = "Cancel",
+            onConfirm = {
+                onResetTraffic()
+                confirmReset = false
+            },
+            onDismiss = { confirmReset = false },
+        )
+    }
+}
+
+/** Opens an external URL in whatever handles it; a device with no handler stays put. */
+private fun openUrl(context: Context, url: String) {
+    val view = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(view) }
+}
+
+@Composable
+fun InstrumentInfoDialog(
+    eyebrow: String,
+    title: String,
+    body: String,
+    confirm: String,
+    onDismiss: () -> Unit,
+    dismiss: String? = null,
+    onConfirm: (() -> Unit)? = null,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.large,
+        title = {
+            Column {
+                MonoText(eyebrow, size = 11.sp, letterSpacing = 1.sp, maxLines = 2)
+                Spacer(Modifier.height(6.dp))
+                Text(title, style = MaterialTheme.typography.headlineSmall)
+            }
+        },
+        text = {
+            Text(
+                body,
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (onConfirm != null) onConfirm() else onDismiss()
+                },
+            ) {
+                Text(
+                    text = confirm,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        },
+        dismissButton = if (dismiss != null) {
+            {
+                TextButton(onClick = onDismiss) {
+                    Text(
+                        text = dismiss,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        } else {
+            null
+        },
+    )
+}
