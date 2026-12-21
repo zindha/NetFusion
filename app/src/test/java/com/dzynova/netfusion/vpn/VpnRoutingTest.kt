@@ -1,0 +1,356 @@
+package com.dzynova.netfusion.vpn
+
+import com.dzynova.netfusion.download.AppSettings
+import com.dzynova.netfusion.model.LinkIds
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+class VpnRoutingTest {
+
+    private val clientIp = IpPacket.addressOf("10.111.0.2")
+    private val loopback = IpPacket.addressOf("127.0.0.1")
+
+    @Test
+    fun `tcp packet round trips with addresses ports sequence and mss`() {
+        val packet = IpPacket.buildTcp(
+            source = clientIp,
+            destination = loopback,
+            sourcePort = 40000,
+            destinationPort = 443,
+            sequence = 0x8000_0010L,
+            acknowledgement = 0x2000_0000L,
+            flags = TcpFlags.SYN or TcpFlags.ACK,
+            window = 65535,
+            payload = ByteArray(0),
+            identification = 7,
+            mss = 1400,
+        )
+        val ip = requireNotNull(IpPacket.parseIpv4(packet))
+        assertEquals(clientIp, ip.source)
+        assertEquals(loopback, ip.destination)
+        assertEquals(IpPacket.PROTOCOL_TCP, ip.protocol)
+        assertEquals(7, ip.identification)
+        val segment = requireNotNull(IpPacket.parseTcp(packet))
+        assertEquals(40000, segment.sourcePort)
+        assertEquals(443, segment.destinationPort)
+        assertEquals(0x8000_0010L, segment.sequence)
+        assertEquals(0x2000_0000L, segment.acknowledgement)
+        assertTrue(segment.hasSyn && segment.hasAck)
+        assertEquals(1400, segment.mss)
+        // Header checksum: re-summing the IP header with the checksum bytes restored must yield 0.
+        assertEquals(0, IpPacket.checksum(packet, 0, 20, 0))
+        assertEquals(0x4000, ip.flagsAndFragmentOffset)
+    }
+
+    @Test
+    fun `udp packet round trips with an odd length payload`() {
+        val payload = "hello".toByteArray()
+        val packet = IpPacket.buildUdp(
+            source = clientIp,
+            destination = loopback,
+            sourcePort = 55555,
+            destinationPort = 53,
+            payload = payload,
+            identification = 9,
+        )
+        val datagram = requireNotNull(IpPacket.parseUdp(packet))
+        assertEquals(55555, datagram.sourcePort)
+        assertEquals(53, datagram.destinationPort)
+        assertEquals("hello", String(datagram.payload))
+        val checksum = IpPacket.readU16(packet, 20 + 6)
+        assertTrue("UDP checksum must be populated", checksum != 0)
+    }
+
+    @Test
+    fun `ipv6 packets receive an icmpv6 administratively prohibited reply`() {
+        val source = ByteArray(16) { (it + 1).toByte() }
+        val destination = ByteArray(16) { (it + 17).toByte() }
+        val original = ByteArray(40 + 8)
+        original[0] = 0x60
+        IpPacket.writeU16(original, 4, 8)
+        original[6] = IpPacket.PROTOCOL_TCP.toByte()
+        original[7] = 64
+        System.arraycopy(source, 0, original, 8, 16)
+        System.arraycopy(destination, 0, original, 24, 16)
+
+        val reply = requireNotNull(Ipv6Reject.unreachable(original))
+        assertEquals(6, (reply[0].toInt() ushr 4) and 0x0F)
+        assertEquals(58, reply[6].toInt() and 0xFF)
+        assertTrue(reply.copyOfRange(8, 24).contentEquals(destination))
+        assertTrue(reply.copyOfRange(24, 40).contentEquals(source))
+        assertEquals(40 + 8 + 8, reply.size)
+        assertEquals(1, reply[40].toInt())
+        assertEquals(1, reply[41].toInt())
+    }
+
+    @Test
+    fun `boost mode keeps other apps on fixed links when available`() {
+        val links = listOf(
+            RoutingCandidate(LinkIds.CELLULAR, true),
+            RoutingCandidate(LinkIds.WIFI, false),
+        )
+        val settings = AppSettings(cellularConsent = true, cellularBoostOnly = true)
+        assertEquals(
+            listOf(LinkIds.WIFI),
+            RoutingPolicy.candidates(links, settings, 0L).map { it.id },
+        )
+        assertEquals(
+            listOf(LinkIds.CELLULAR),
+            RoutingPolicy.candidates(
+                listOf(RoutingCandidate(LinkIds.CELLULAR, true)),
+                settings,
+                0L,
+            ).map { it.id },
+        )
+    }
+
+    @Test
+    fun `always mode with consent offers both links and refuses without consent or budget`() {
+        val links = listOf(
+            RoutingCandidate(LinkIds.WIFI, false),
+            RoutingCandidate(LinkIds.CELLULAR, true),
+        )
+        val always = AppSettings(cellularConsent = true, cellularBoostOnly = false)
+        assertEquals(
+            listOf(LinkIds.WIFI, LinkIds.CELLULAR),
+            RoutingPolicy.candidates(links, always, 0L).map { it.id },
+        )
+        assertEquals(
+            listOf(LinkIds.WIFI),
+            RoutingPolicy.candidates(links, always.copy(cellularConsent = false), 0L).map { it.id },
+        )
+        assertEquals(
+            listOf(LinkIds.WIFI),
+            RoutingPolicy.candidates(links, always.copy(cellularDailyBudgetBytes = 100L), 100L)
+                .map { it.id },
+        )
+        assertTrue(RoutingPolicy.candidates(
+            listOf(RoutingCandidate(LinkIds.CELLULAR, true)),
+            always.copy(cellularConsent = false),
+            0L,
+        ).isEmpty())
+        assertTrue(RoutingPolicy.candidates(
+            listOf(RoutingCandidate(LinkIds.WIFI, false)),
+            always.copy(wifiEnabled = false),
+            0L,
+        ).isEmpty())
+    }
+
+    @Test
+    fun `tcp syn without a usable link is reset and ipv6 never reaches a flow`() {
+        val sink = QueueSink()
+        val forwarder = VpnForwarder(sink, { null }, AlwaysAllowGate)
+        val syn = IpPacket.buildTcp(
+            source = clientIp,
+            destination = loopback,
+            sourcePort = 41000,
+            destinationPort = 80,
+            sequence = 1000,
+            acknowledgement = 0,
+            flags = TcpFlags.SYN,
+            window = 65535,
+            payload = ByteArray(0),
+            identification = 1,
+        )
+        forwarder.handlePacket(syn, syn.size)
+        val reset = sink.poll()
+        assertNotNull(reset)
+        val segment = requireNotNull(IpPacket.parseTcp(requireNotNull(reset)))
+        assertTrue(segment.hasRst)
+        assertTrue(segment.hasAck)
+        assertEquals(1001L, segment.acknowledgement)
+        assertEquals(80, segment.sourcePort)
+        assertEquals(41000, segment.destinationPort)
+
+        val ipv6 = ByteArray(48)
+        ipv6[0] = 0x60
+        IpPacket.writeU16(ipv6, 4, 8)
+        ipv6[6] = IpPacket.PROTOCOL_TCP.toByte()
+        forwarder.handlePacket(ipv6, ipv6.size)
+        val rejected = sink.poll()
+        assertNotNull(rejected)
+        assertEquals(58, requireNotNull(rejected)[6].toInt() and 0xFF)
+        forwarder.closeAll()
+    }
+
+    @Test
+    fun `udp flow relays a real datagram over loopback and rejects after close`() {
+        DatagramSocket(0, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 5000
+            val echo = thread(name = "udp-echo") {
+                val buffer = ByteArray(1024)
+                val request = DatagramPacket(buffer, buffer.size)
+                server.receive(request)
+                val reply = DatagramPacket(request.data, request.length, request.address, request.port)
+                server.send(reply)
+            }
+            val sink = QueueSink()
+            val link = LoopbackLink()
+            val forwarder = VpnForwarder(sink, { link }, AlwaysAllowGate)
+            val destinationPort = server.localPort
+            val request = IpPacket.buildUdp(
+                source = clientIp,
+                destination = loopback,
+                sourcePort = 42000,
+                destinationPort = destinationPort,
+                payload = "ping".toByteArray(),
+                identification = 2,
+            )
+            forwarder.handlePacket(request, request.size)
+            val reply = sink.poll(5000)
+            assertNotNull("Expected a UDP reply", reply)
+            val datagram = requireNotNull(IpPacket.parseUdp(requireNotNull(reply)))
+            assertEquals("ping", String(datagram.payload))
+            assertEquals(destinationPort, datagram.sourcePort)
+            assertEquals(42000, datagram.destinationPort)
+            echo.join(2000)
+            forwarder.closeAll()
+        }
+    }
+
+    @Test
+    fun `tcp flow relays request and response over loopback`() {
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val serverThread = thread(name = "tcp-echo") {
+            runCatching {
+                server.accept().use { socket ->
+                    val input = socket.getInputStream()
+                    val buffer = ByteArray(4)
+                    var read = 0
+                    while (read < 4) {
+                        val count = input.read(buffer, read, 4 - read)
+                        if (count < 0) break
+                        read += count
+                    }
+                    assertEquals("PING", String(buffer, 0, read))
+                    socket.getOutputStream().write("PONG".toByteArray())
+                    socket.getOutputStream().flush()
+                }
+            }
+        }
+        val sink = QueueSink()
+        val link = LoopbackLink()
+        val forwarder = VpnForwarder(sink, { link }, AlwaysAllowGate)
+        val destinationPort = server.localPort
+        val clientPort = 43000
+        val clientIsn = 1000L
+
+        val syn = IpPacket.buildTcp(
+            source = clientIp,
+            destination = loopback,
+            sourcePort = clientPort,
+            destinationPort = destinationPort,
+            sequence = clientIsn,
+            acknowledgement = 0,
+            flags = TcpFlags.SYN,
+            window = 65535,
+            payload = ByteArray(0),
+            identification = 3,
+            mss = 1400,
+        )
+        forwarder.handlePacket(syn, syn.size)
+
+        val synAck = awaitTcp(sink, fromServerPort = destinationPort) {
+            it.hasSyn && it.hasAck
+        }
+        assertNotNull("Expected SYN-ACK", synAck)
+        assertEquals(clientIsn + 1, requireNotNull(synAck).acknowledgement)
+        var serverNext = (requireNotNull(synAck).sequence + 1) and 0xFFFF_FFFFL
+        var clientNext = clientIsn + 1
+
+        fun sendClient(flags: Int, payload: ByteArray = ByteArray(0)) {
+            val packet = IpPacket.buildTcp(
+                source = clientIp,
+                destination = loopback,
+                sourcePort = clientPort,
+                destinationPort = destinationPort,
+                sequence = clientNext,
+                acknowledgement = serverNext,
+                flags = flags,
+                window = 65535,
+                payload = payload,
+                identification = 4,
+            )
+            clientNext = (clientNext + payload.size +
+                (if ((flags and TcpFlags.SYN) != 0) 1 else 0) +
+                (if ((flags and TcpFlags.FIN) != 0) 1 else 0)) and 0xFFFF_FFFFL
+            forwarder.handlePacket(packet, packet.size)
+        }
+
+        sendClient(TcpFlags.ACK)
+        sendClient(TcpFlags.ACK or TcpFlags.PSH, "PING".toByteArray())
+
+        val response = StringBuilder()
+        var receivedFin = false
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while ((response.length < 4 || !receivedFin) && System.nanoTime() < deadline) {
+            val segment = awaitTcp(sink, fromServerPort = destinationPort, timeoutMs = 500) { true }
+                ?: continue
+            if (segment.hasRst) error("Relay reset the flow")
+            if (segment.payload.isNotEmpty() && segment.sequence == serverNext) {
+                response.append(String(segment.payload))
+                serverNext = (serverNext + segment.payload.size) and 0xFFFF_FFFFL
+                sendClient(TcpFlags.ACK)
+            }
+            if (segment.hasFin && !receivedFin) {
+                receivedFin = true
+                serverNext = (serverNext + 1) and 0xFFFF_FFFFL
+                sendClient(TcpFlags.ACK)
+            }
+        }
+        assertEquals("PONG", response.toString())
+        assertTrue("Expected FIN from the relay", receivedFin)
+        forwarder.closeAll()
+        runCatching { server.close() }
+        serverThread.join(2000)
+    }
+
+    private fun awaitTcp(
+        sink: QueueSink,
+        fromServerPort: Int,
+        timeoutMs: Long = 5000,
+        predicate: (TcpSegment) -> Boolean,
+    ): TcpSegment? {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (System.nanoTime() < deadline) {
+            val remaining = (deadline - System.nanoTime()) / 1_000_000L
+            val packet = sink.poll(maxOf(1L, remaining)) ?: return null
+            val segment = IpPacket.parseTcp(packet) ?: continue
+            if (segment.sourcePort == fromServerPort && predicate(segment)) return segment
+        }
+        return null
+    }
+
+    private class QueueSink : PacketSink {
+        private val packets = LinkedBlockingQueue<ByteArray>()
+        override fun send(packet: ByteArray) {
+            packets.offer(packet)
+        }
+        fun poll(timeoutMs: Long = 5000): ByteArray? = packets.poll(timeoutMs, TimeUnit.MILLISECONDS)
+    }
+
+    private class LoopbackLink : OutboundLink {
+        override val id: String = LinkIds.WIFI
+        override val isCellular: Boolean = false
+        override fun bind(socket: Socket) = Unit
+        override fun bind(socket: DatagramSocket) = Unit
+        override fun upstreamDns(): InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+    }
+
+    private object AlwaysAllowGate : TrafficGate {
+        override fun usable(link: OutboundLink): Boolean = true
+        override fun charge(link: OutboundLink, bytes: Int): Boolean = true
+    }
+}

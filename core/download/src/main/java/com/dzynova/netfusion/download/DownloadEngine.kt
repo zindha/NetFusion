@@ -71,6 +71,7 @@ class DownloadEngine(
     private val ledger: TrafficLedger,
     private val settings: SettingsStore,
     private val scope: CoroutineScope,
+    private val speedLimiter: SpeedLimiter = SpeedLimiter(),
 ) {
     private val prober = RemoteProber()
     private val store = DownloadStore(context) { settings.settings.value.downloadTreeUri }
@@ -88,10 +89,6 @@ class DownloadEngine(
     private val stateLock = Any()
     private val activeRuns = LinkedHashMap<String, ActiveRun>()
     private val runSequence = AtomicLong(0L)
-
-    private val gatesLock = Any()
-    private var globalGate: Pair<Long, RateGate>? = null
-    private val linkGates = HashMap<String, Pair<Long, RateGate>>()
 
     private var loopJob: Job? = null
 
@@ -1196,28 +1193,15 @@ class DownloadEngine(
         }
     }
 
-    /** One token bucket per active global cap value, shared by every running task. */
-    private fun sharedGlobalGate(settingsNow: AppSettings): RateGate? {
-        val cap = settingsNow.globalCapBytesPerSecond?.takeIf { it > 0L } ?: return null
-        synchronized(gatesLock) {
-            globalGate?.takeIf { it.first == cap }?.let { return it.second }
-            return RateGate(cap).also { globalGate = cap to it }
-        }
-    }
+    /** Shared with Fusion Routing so one cap covers downloads and relayed app traffic. */
+    private fun sharedGlobalGate(settingsNow: AppSettings): RateGate? =
+        speedLimiter.globalGate(settingsNow)
 
-    /** One token bucket per link cap value, shared by every running task. */
     private fun sharedLinkGates(settingsNow: AppSettings): Map<String, RateGate> =
-        listOf(LinkIds.WIFI, LinkIds.CELLULAR).mapNotNull { id ->
-            val cap = settingsNow.capFor(id)?.takeIf { it > 0L } ?: return@mapNotNull null
-            id to sharedLinkGate(id, cap)
-        }.toMap()
+        speedLimiter.linkGates(settingsNow)
 
-    private fun sharedLinkGate(linkId: String, cap: Long): RateGate = synchronized(gatesLock) {
-        linkGates[linkId]?.takeIf { it.first == cap }?.let { return it.second }
-        val gate = RateGate(cap)
-        linkGates[linkId] = cap to gate
-        gate
-    }
+    private fun sharedLinkGate(linkId: String, cap: Long): RateGate =
+        speedLimiter.linkGate(linkId, cap)
 
     private suspend fun markFailed(id: String, throwable: Throwable) {
         if (throwable is RemoteChangedException) {

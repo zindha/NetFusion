@@ -174,6 +174,7 @@ class LinkProvider(
     @Volatile private var cellularAssist = false
     @Volatile private var cellularRequested = false
     @Volatile private var appForeground = false
+    private val activeServiceTags = mutableSetOf<String>()
     @Volatile private var serviceActive = false
     private var cellularCallback: ConnectivityManager.NetworkCallback? = null
     private var retryJob: Job? = null
@@ -216,10 +217,21 @@ class LinkProvider(
         if (active && started) reconcileCellular()
     }
 
-    fun setServiceActive(active: Boolean) {
-        if (serviceActive == active) return
-        serviceActive = active
-        if (active && started) reconcileCellular()
+    fun setServiceActive(active: Boolean) = setServiceActive("default", active)
+
+    /**
+     * Foreground services register independently so stopping the download service does
+     * not drop the cellular hold while Fusion Routing is still running (or vice versa).
+     */
+    fun setServiceActive(tag: String, active: Boolean) {
+        val anyActive = synchronized(activeServiceTags) {
+            if (active) activeServiceTags.add(tag) else activeServiceTags.remove(tag)
+            val next = activeServiceTags.isNotEmpty()
+            if (serviceActive == next) return
+            serviceActive = next
+            next
+        }
+        if (anyActive && started) reconcileCellular()
     }
 
     /** Best available client for probing a URL before a task is created. */

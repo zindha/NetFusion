@@ -4,6 +4,7 @@ import android.content.Context
 import com.dzynova.netfusion.download.DownloadEngine
 import com.dzynova.netfusion.download.DownloadRepository
 import com.dzynova.netfusion.download.SettingsStore
+import com.dzynova.netfusion.download.SpeedLimiter
 import com.dzynova.netfusion.model.PauseReason
 import com.dzynova.netfusion.net.LinkProvider
 import com.dzynova.netfusion.net.TrafficLedger
@@ -12,6 +13,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -19,7 +23,7 @@ import kotlinx.coroutines.launch
 /** Manual composition root. One per process. */
 class AppContainer(context: Context) {
 
-    private val appContext = context.applicationContext
+    val appContext = context.applicationContext
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -27,7 +31,15 @@ class AppContainer(context: Context) {
     val settings = SettingsStore(appContext)
     val links = LinkProvider(appContext, scope)
     val repo = DownloadRepository(appContext)
-    val engine = DownloadEngine(appContext, repo, links, ledger, settings, scope)
+    val speedLimiter = SpeedLimiter()
+    val engine = DownloadEngine(appContext, repo, links, ledger, settings, scope, speedLimiter)
+
+    private val _routingActive = MutableStateFlow(false)
+    val routingActive: StateFlow<Boolean> = _routingActive.asStateFlow()
+
+    fun setRoutingActive(active: Boolean) {
+        _routingActive.value = active
+    }
 
     /** Completes once persisted tasks are loaded and the engine worker loop has started. */
     val ready = CompletableDeferred<Unit>()

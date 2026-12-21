@@ -1,8 +1,10 @@
 package com.dzynova.netfusion.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.VpnService
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -77,12 +79,14 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
     var showAddSheet by rememberSaveable { mutableStateOf(false) }
     var prefill by rememberSaveable { mutableStateOf("") }
     var pendingAssist by remember { mutableStateOf(false) }
+    var pendingRouting by remember { mutableStateOf(false) }
     var wasSubmitting by remember { mutableStateOf(false) }
 
     val tasks by vm.tasks.collectAsStateWithLifecycle()
     val links by vm.links.collectAsStateWithLifecycle()
     val engine by vm.engine.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val routingActive by vm.routingActive.collectAsStateWithLifecycle()
     val linkError by vm.linkError.collectAsStateWithLifecycle()
     val submitting by vm.isSubmitting.collectAsStateWithLifecycle()
     val submitError by vm.submitError.collectAsStateWithLifecycle()
@@ -103,6 +107,11 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
             }
             vm.setDownloadTreeUri(uri.toString())
         }
+    }
+    val vpnConsent = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) vm.setFusionRouting(true)
     }
 
     fun ensureNotificationPermission() {
@@ -188,7 +197,15 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
 
                 else -> SettingsScreen(
                     settings = settings,
+                    routingActive = routingActive,
                     onNotifications = vm::setNotifications,
+                    onRouting = { enabled ->
+                        if (enabled) {
+                            pendingRouting = true
+                        } else {
+                            vm.setFusionRouting(false)
+                        }
+                    },
                     onResetTraffic = vm::resetTraffic,
                     onChooseFolder = { folderPicker.launch(null) },
                     onResetFolder = { vm.setDownloadTreeUri(null) },
@@ -222,6 +239,38 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
                 ensureNotificationPermission()
                 vm.add(url)
             },
+        )
+    }
+
+    if (pendingRouting) {
+        InstrumentInfoDialog(
+            eyebrow = "ROUTING / VPN PERMISSION",
+            title = "Turn on Fusion Routing?",
+            body = "Fusion Routing creates a local VPN on this phone so other apps' TCP and " +
+                "UDP connections can leave over the links enabled in NetFusion.\n\n" +
+                "• Each connection is pinned to one link for its lifetime.\n" +
+                "• In BOOST mode other apps use Wi-Fi or Ethernet, with mobile data only when " +
+                "no fixed link works. In ALWAYS mode, with your mobile consent, new " +
+                "connections alternate across eligible links.\n" +
+                "• Per-link and global caps, the daily mobile budget, and today's counters " +
+                "apply to relayed traffic too.\n" +
+                "• NetFusion's own downloads stay outside the tunnel and keep fusing links.\n" +
+                "• No relay or NetFusion server is involved. IPv6 is refused so apps fall back " +
+                "to IPv4; ping and fragmented IPv4 are not relayed.\n\n" +
+                "Android will now ask for VPN permission. You can stop routing from its " +
+                "notification or this switch at any time.",
+            confirm = "Continue",
+            dismiss = "Not now",
+            onConfirm = {
+                pendingRouting = false
+                val consent = VpnService.prepare(context)
+                if (consent != null) {
+                    vpnConsent.launch(consent)
+                } else {
+                    vm.setFusionRouting(true)
+                }
+            },
+            onDismiss = { pendingRouting = false },
         )
     }
 

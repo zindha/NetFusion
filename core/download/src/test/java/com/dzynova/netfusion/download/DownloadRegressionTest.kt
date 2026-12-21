@@ -186,6 +186,30 @@ class DownloadRegressionTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun `settings store persists fusion routing preference`() {
+        val root = kotlin.io.path.createTempDirectory("settings-routing-test").toFile()
+        try {
+            val context = testContext(root)
+            assertFalse(SettingsStore(context).settings.value.fusionRouting)
+            SettingsStore(context).setFusionRouting(true)
+            assertTrue(SettingsStore(context).settings.value.fusionRouting)
+            SettingsStore(context).setFusionRouting(false)
+            assertFalse(SettingsStore(context).settings.value.fusionRouting)
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun `traffic ledger tryCharge respects a daily budget atomically`() {
+        val ledger = TrafficLedger(testContext())
+        assertTrue(ledger.tryCharge("cellular", 600, 1000))
+        assertFalse(ledger.tryCharge("cellular", 500, 1000))
+        assertEquals(600L, ledger.bytesToday("cellular"))
+        assertTrue(ledger.tryCharge("cellular", 400, 1000))
+        assertFalse(ledger.tryCharge("cellular", 1, 1000))
+        assertEquals(1000L, ledger.bytesToday("cellular"))
+        assertTrue(ledger.tryCharge("wifi", 2048, null))
+        assertEquals(2048L, ledger.bytesToday("wifi"))
+    }
+
     @Test fun `global cap throttles a single stream`() = runBlocking {
         withEngine(Transport.WIFI) { engine, repo, _, settings, server, _ ->
             settings.setGlobalCap(8L * 1024)

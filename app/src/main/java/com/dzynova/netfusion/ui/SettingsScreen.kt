@@ -43,7 +43,9 @@ import java.io.File
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
+    routingActive: Boolean,
     onNotifications: (Boolean) -> Unit,
+    onRouting: (Boolean) -> Unit,
     onResetTraffic: () -> Unit,
     onChooseFolder: () -> Unit,
     onResetFolder: () -> Unit,
@@ -170,7 +172,11 @@ fun SettingsScreen(
         }
 
         item {
-            SectionHeader(title = "Routing", index = "03", trailing = "Beta")
+            SectionHeader(
+                title = "Routing",
+                index = "03",
+                trailing = if (routingActive) "On" else "Beta",
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
@@ -181,33 +187,47 @@ fun SettingsScreen(
                         Text(
                             "Fusion Routing",
                             style = MaterialTheme.typography.titleSmall,
-                            color = colors.onSurfaceVariant,
+                            color = colors.onSurface,
                         )
                         Spacer(Modifier.width(8.dp))
-                        Badge(label = "Beta", color = colors.onSurfaceVariant)
+                        Badge(
+                            label = if (routingActive) "Active" else "Beta",
+                            color = if (routingActive) colors.secondary else colors.onSurfaceVariant,
+                        )
                     }
                     Spacer(Modifier.height(3.dp))
-                    Text("NOT AVAILABLE IN THIS VERSION", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    MonoText(
+                        text = if (routingActive) {
+                            "ON · LOCAL VPN · PER-CONNECTION"
+                        } else {
+                            "OFF · LOCAL VPN · PER-CONNECTION"
+                        },
+                        size = 10.5.sp,
+                        letterSpacing = 0.8.sp,
+                        maxLines = 2,
+                        color = colors.onSurfaceVariant,
+                    )
                 }
                 LineSwitch(
-                    checked = false,
-                    onCheckedChange = null,
-                    enabled = false,
-                    contentDescription = "Fusion Routing, not available",
+                    checked = routingActive,
+                    onCheckedChange = onRouting,
+                    contentDescription = "Fusion Routing",
                 )
             }
 
             Spacer(Modifier.height(10.dp))
             Text(
-                "A future optional mode would route other apps' traffic through the combined " +
-                    "links. It needs a local VPN permission prompt and is off by default. " +
-                    "Downloads work fully without it.",
+                "Routes other apps' TCP and UDP connections through the links enabled on the " +
+                    "Links tab. Each connection is pinned to one link; new connections spread " +
+                    "across eligible links. It needs Android's VPN permission, is off by " +
+                    "default, and never uses a relay. NetFusion's own downloads stay outside " +
+                    "the tunnel so they keep fusing both links.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
             Spacer(Modifier.height(12.dp))
             MiniButton(
-                label = "What it would and would not do",
+                label = "What it does and does not do",
                 onClick = { showRoutingInfo = true },
             )
         }
@@ -310,14 +330,23 @@ fun SettingsScreen(
         InstrumentInfoDialog(
             eyebrow = "ROUTING / BETA",
             title = "Fusion Routing",
-            body = "If it ships, it will be an optional local VPN that decides per connection " +
-                "which link to use, so video calls and app traffic can share both networks.\n\n" +
+            body = "Fusion Routing is an optional local VPN inside NetFusion. It picks one " +
+                "enabled link for each new TCP or UDP connection from other apps and keeps " +
+                "that connection on the link it picked. There is no relay or NetFusion server; " +
+                "traffic leaves directly over the chosen link.\n\n" +
+                "In BOOST mode other apps use Wi-Fi or Ethernet whenever one is usable, with " +
+                "mobile data only when no fixed link works. In ALWAYS mode, with your mobile " +
+                "consent, new connections alternate across the eligible links. Per-link and " +
+                "global speed caps, the daily mobile budget, and today's counters apply to " +
+                "relayed traffic too.\n\n" +
                 "What it will not do:\n" +
                 "• split one TCP or QUIC stream across both links\n" +
                 "• route through a relay or server of any kind\n" +
                 "• run without your explicit VPN permission\n" +
-                "• turn on automatically\n\n" +
-                "Until then, downloads already fuse both links.",
+                "• turn on automatically at boot\n" +
+                "• relay IPv6, ICMP ping, or fragmented IPv4 packets (IPv6 gets an immediate " +
+                "unreachable reply so apps fall back to IPv4)\n\n" +
+                "NetFusion's own downloads are excluded and keep fusing both links.",
             confirm = "Got it",
             onDismiss = { showRoutingInfo = false },
         )

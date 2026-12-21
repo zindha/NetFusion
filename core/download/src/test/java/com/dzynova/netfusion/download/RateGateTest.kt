@@ -2,7 +2,9 @@ package com.dzynova.netfusion.download
 
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 class RateGateTest {
@@ -28,6 +30,22 @@ class RateGateTest {
         }
 
         assertNotNull(result)
+    }
+
+    @Test
+    fun `speed limiter returns the same gate for the same cap and replaces it when the cap changes`() {
+        val limiter = SpeedLimiter()
+        val settings = AppSettings(
+            wifiCapBytesPerSecond = 64 * 1024,
+            cellularCapBytesPerSecond = 32 * 1024,
+        )
+        assertSame(limiter.linkGate("wifi", 64 * 1024), limiter.linkGate("wifi", 64 * 1024))
+        val firstGlobal = limiter.globalGate(settings.copy(globalCapBytesPerSecond = 128 * 1024))
+        val secondGlobal = limiter.globalGate(settings.copy(globalCapBytesPerSecond = 128 * 1024))
+        assertSame(firstGlobal, secondGlobal)
+        val raisedGlobal = limiter.globalGate(settings.copy(globalCapBytesPerSecond = 256 * 1024))
+        assertNotNull(raisedGlobal)
+        assertNotSame(firstGlobal, raisedGlobal)
     }
 
 }

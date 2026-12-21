@@ -53,6 +53,22 @@ class TrafficLedger(context: Context) {
         return counters[linkId]?.get() ?: 0L
     }
 
+    /**
+     * Atomically charges [bytes] to [linkId] only when the whole charge fits inside
+     * [budget] (when non-null). Used by the VPN relay, where a datagram or TCP segment
+     * must be forwarded whole or not at all.
+     */
+    @Synchronized
+    fun tryCharge(linkId: String, bytes: Long, budget: Long?): Boolean {
+        if (bytes <= 0L) return true
+        rollIfNeeded()
+        val used = counters[linkId]?.get() ?: 0L
+        if (budget != null && used + bytes > budget) return false
+        counters.getOrPut(linkId) { AtomicLong() }.addAndGet(bytes)
+        dirty.set(true)
+        return true
+    }
+
     /** Reserves body bytes across concurrent workers without holding a lock during I/O. */
     @Synchronized
     fun reserveRead(linkId: String, requested: Int, budget: Long?): ReadReservation {

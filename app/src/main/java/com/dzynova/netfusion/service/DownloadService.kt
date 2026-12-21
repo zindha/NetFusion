@@ -51,7 +51,7 @@ class DownloadService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
-        runCatching { (application as NetFusionApp).container.links.setServiceActive(true) }
+        runCatching { (application as NetFusionApp).container.links.setServiceActive("download", true) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -167,7 +167,7 @@ class DownloadService : Service() {
         collector?.cancel()
         bootJob?.cancel()
         scope.cancel()
-        runCatching { (application as NetFusionApp).container.links.setServiceActive(false) }
+        runCatching { (application as NetFusionApp).container.links.setServiceActive("download", false) }
         super.onDestroy()
     }
 

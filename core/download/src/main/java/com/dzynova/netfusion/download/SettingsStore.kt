@@ -23,6 +23,8 @@ data class AppSettings(
     /** Persisted read/write grant for a user-chosen SAF folder; null means the default location. */
     val downloadTreeUri: String? = null,
     val notifications: Boolean = true,
+    /** Whether the user enabled Fusion Routing; the service itself starts only from the UI. */
+    val fusionRouting: Boolean = false,
 ) {
     fun isEnabled(linkId: String): Boolean = when (linkId) {
         LinkIds.WIFI -> wifiEnabled
@@ -70,6 +72,8 @@ class SettingsStore(context: Context) {
 
     fun setNotifications(enabled: Boolean) = update { it.copy(notifications = enabled) }
 
+    fun setFusionRouting(enabled: Boolean) = update { it.copy(fusionRouting = enabled) }
+
     private fun update(transform: (AppSettings) -> AppSettings) {
         val next = transform(_settings.value)
         _settings.value = next
@@ -89,6 +93,7 @@ class SettingsStore(context: Context) {
             .putLongOrRemove(KEY_GLOBAL_CAP, value.globalCapBytesPerSecond)
             .putStringOrRemove(KEY_DOWNLOAD_TREE_URI, value.downloadTreeUri)
             .putBoolean(KEY_NOTIFICATIONS, value.notifications)
+            .putBoolean(KEY_FUSION_ROUTING, value.fusionRouting)
             .apply()
     }
 
@@ -104,6 +109,7 @@ class SettingsStore(context: Context) {
         globalCapBytesPerSecond = prefs.getLongOrNull(KEY_GLOBAL_CAP),
         downloadTreeUri = prefs.getString(KEY_DOWNLOAD_TREE_URI, null),
         notifications = prefs.getBoolean(KEY_NOTIFICATIONS, true),
+        fusionRouting = prefs.getBoolean(KEY_FUSION_ROUTING, false),
     )
 
     private fun android.content.SharedPreferences.getLongOrNull(key: String): Long? =
@@ -129,5 +135,6 @@ class SettingsStore(context: Context) {
         const val KEY_GLOBAL_CAP = "global_cap"
         const val KEY_DOWNLOAD_TREE_URI = "download_tree_uri"
         const val KEY_NOTIFICATIONS = "notifications"
+        const val KEY_FUSION_ROUTING = "fusion_routing"
     }
 }

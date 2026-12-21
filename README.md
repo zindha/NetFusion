@@ -45,6 +45,12 @@ Release signing certificate SHA-256:
   Framework) can select another destination on Android 8+. New downloads then save directly
   in that folder using the app's persisted read/write grant; existing files stay where they
   are, the grant can be reset to the default at any time, and no storage permission is added.
+- Optional **Fusion Routing** in Settings → Routing routes other apps' IPv4 TCP and UDP
+  connections through the links enabled in NetFusion. It is a local-only `VpnService`: no
+  relay or server is involved, NetFusion's own downloads are excluded from the tunnel, and
+  routing is off by default. Android's VPN consent prompt is shown the first time it is
+  switched on; a foreground `specialUse` notification with a **Stop** action shows while it
+  runs. It never starts automatically at boot.
 
 ## Screens
 
@@ -62,9 +68,10 @@ The bottom bar has four tabs:
   loading strip). Direct file links are intercepted and offered to NetFusion through a
   confirmation dialog instead of being handed to the system browser.
 - **Settings** — Interface (download notifications), Data (reset today's counters, downloads
-  folder with the system folder picker and a reset-to-default action), Routing (disabled
-  Fusion Routing placeholder), Privacy (summary and a link to the privacy policy), and About
-  (app version and build info).
+  folder with the system folder picker and a reset-to-default action), Routing (Fusion Routing
+  switch with a disclosure dialog and Android VPN consent, plus a "What it does and does not
+  do" explainer), Privacy (summary and a link to the privacy policy), and About (app version
+  and build info).
 
 ## How two links are used without a server
 
@@ -101,6 +108,37 @@ Consequences worth knowing:
   stop cellular use mid-transfer.
 - Direct `http(s)` file links only. HLS/streaming capture, magnet links, and custom request
   headers are not supported.
+
+### Fusion Routing (local VPN)
+
+Fusion Routing is optional and separate from downloads. When switched on in Settings,
+NetFusion establishes a local TUN interface (`10.111.0.2/32`, virtual DNS `10.111.0.53`,
+MTU 1500) and excludes its own package, so downloads keep fusing both links outside the
+tunnel. Other apps' IPv4 TCP connections are terminated in user space by a small TCP relay
+and relayed through real sockets bound to the chosen Android `Network`; UDP is relayed per
+5-tuple, and DNS sent to the virtual resolver is rewritten to the pinned link's IPv4 DNS
+server (or `1.1.1.1` when Android reports none).
+
+- **Link policy** — BOOST mode (`Cellular joins: BOOST`, the default) or a lack of cellular
+  consent keeps other apps on Wi-Fi/Ethernet whenever a fixed link is usable, with cellular
+  only as a fallback when no fixed link works. ALWAYS mode (`Cellular joins: ALWAYS`) with
+  cellular consent makes every eligible link available and alternates new flows across them.
+  Per-link and global speed caps, the daily cellular budget, and today's counters apply to
+  relayed traffic; the token buckets are shared with downloads.
+- **Flow pinning** — each TCP connection or UDP 5-tuple is pinned to one link for its
+  lifetime; new flows rotate across eligible links. If the pinned link is disabled, lost,
+  loses cellular consent, or exhausts its budget, its flows are torn down (TCP sends a reset;
+  UDP expires) and the app's next connection picks a healthy link.
+- **IPv6 and ICMP** — IPv6 packets captured by the tunnel are answered with an immediate
+  ICMPv6 "administratively prohibited" unreachable so apps fall back to IPv4. ICMP and
+  fragmented IPv4 packets are dropped rather than relayed.
+- **Lifecycle** — starting requires the disclosure dialog and Android's `VpnService.prepare`
+  consent. A foreground `specialUse` notification shows the active links and a Stop action;
+  stopping from the notification, the Settings switch, or Android's VPN revoke clears the
+  preference and closes all flows. There is no boot receiver or auto-start for routing.
+
+This is per-connection link selection, not stream bonding: one TCP or QUIC stream is never
+split across both links, and there is no remote relay of any kind.
 
 ## Reliability model
 
@@ -183,9 +221,14 @@ Manifest permissions:
 - `ACCESS_NETWORK_STATE` — enumerate Wi-Fi, cellular, and Ethernet networks and their
   capabilities.
 - `CHANGE_NETWORK_STATE` — request that Android keeps mobile data up while fusion is on.
-- `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_DATA_SYNC` — run the active transfer as a
-  foreground service with a notification.
-- `POST_NOTIFICATIONS` — show transfer progress and budget notices (Android 13+).
+- `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, and
+  `FOREGROUND_SERVICE_SPECIAL_USE` — run active downloads and optional Fusion Routing as
+  foreground services with notifications.
+- User-granted Android VPN permission (`VpnService.prepare`, declared through
+  `BIND_VPN_SERVICE` on `FusionVpnService`) — create the local tunnel only when Fusion
+  Routing is switched on.
+- `POST_NOTIFICATIONS` — show transfer progress, Fusion Routing status, and budget notices
+  (Android 13+).
 - `RECEIVE_BOOT_COMPLETED` — start the boot-resume service on Android 8–14; the receiver is
   disabled on Android 15+.
 
@@ -201,8 +244,9 @@ links, with the warning described above. Privacy policy:
 
 ```
 app/                 Compose UI, navigation, foreground DownloadService, BootReceiver,
-                     AppContainer, DocumentProxyProvider, WebView browser, submission
-                     state machine
+                     FusionVpnService and the local `vpn` relay (IPv4/TCP/UDP packet
+                     codec, RoutingPolicy, TcpFlow, UdpFlow, VpnForwarder), AppContainer,
+                     DocumentProxyProvider, WebView browser, submission state machine
 core/model/          DownloadTask, Chunk, LinkSnapshot, EngineState, lifecycle, pause reasons
 core/net/            LinkProvider (per-network OkHttp clients, DNS, redirect guard),
                      TrafficLedger
@@ -268,21 +312,24 @@ Verified on a Pixel 7 API 34 emulator:
 - UI review of all four screens in light and dark themes, consent and tuning states, add-link
   sheet, browser download confirmation, and 130% display type.
 
-Automated checks at v1.0.3:
+Automated checks at v1.0.3 (plus the Phase 2.1–2.5 additions on `main`):
 
-- 98 JUnit tests across 16 test suites (app 8, core/download 67, core/model 15, core/net 8),
-  run for both debug and release variants. Coverage includes chunk planning and split
+- 109 JUnit tests across 17 test suites (app 16, core/download 70, core/model 15, core/net
+  8), run for both debug and release variants. Coverage includes chunk planning and split
   candidates, `Content-Range` parsing, probe behaviour (range support, 200 fallback, gzip
   rejection, 416, header parsing), journal round-trips and split restoration, chunk merge and
-  rate gates, boost control, redirect guard, ledger flush, browser request context, media
-  store resume, download regression scenarios (consent, budgets, global and per-link caps,
-  validators, cancellation, stale counters, interrupted-task restore), parallel slot
-  scheduling (concurrent transfers, three-slot limit, independent pause, shared global cap),
-  submission state machine, download lifecycle (including boot-resume candidacy), and
-  Settings persistence and storage-folder labels.
+  rate gates, shared speed-limiter buckets, boost control, redirect guard, ledger flush and
+  atomic budget charging, browser request context, media store resume, download regression
+  scenarios (consent, budgets, global and per-link caps, validators, cancellation, stale
+  counters, interrupted-task restore), parallel slot scheduling (concurrent transfers,
+  three-slot limit, independent pause, shared global cap), submission state machine,
+  download lifecycle (including boot-resume candidacy), Settings persistence, storage-folder
+  labels, and Fusion Routing (IPv4/TCP/UDP packet parse/build and checksums, MSS options,
+  IPv6 unreachable rejection, BOOST/ALWAYS/consent/budget link policy, reset when no link is
+  usable, and loopback TCP/UDP relay flows).
 - Lint: 0 errors and 16 non-blocking warnings per variant (dependency-update notices,
-  icon/resource suggestions, backup rules, SDK suggestions, a SAM-instance warning, and one
-  KTX suggestion).
+  icon/resource suggestions, backup rules, SDK suggestions, a SAM-instance warning in
+  `DownloadService`, and one KTX suggestion).
 - Release artifacts built and signed with the upload key; `apksigner verify` passes
   (APK Signature Scheme v2) and the AAB passes `jarsigner -verify`. Published v1.0.3 asset
   checksums match the local builds.
@@ -291,17 +338,23 @@ Not yet verified on physical hardware: real dual-radio handover on carrier netwo
 OEM-specific background restrictions, parallel transfers under real network contention,
 MediaStore behaviour across devices, boot auto-resume across an actual reboot (the receiver
 and manifest gating are built, and restore/candidacy logic is unit-tested), custom-folder
-downloads through the Storage Access Framework picker, and the Android 15
-foreground-service timeout on a device (the handling is implemented and the code paths are
-covered by unit tests).
+downloads through the Storage Access Framework picker, the Android 15 foreground-service
+timeout on a device (the handling is implemented and the code paths are covered by unit
+tests), and Fusion Routing inside a real Android `VpnService` tunnel across real Wi-Fi and
+cellular links (the packet codec, link policy, reset path, and loopback TCP/UDP relay are
+unit-tested, and the service, manifest declaration, consent flow, and notification are
+built but have not been exercised on hardware).
 
 ## Known limitations and roadmap
 
-- **Fusion Routing (Beta)** — a disabled placeholder in Settings. A future version may add an
-  optional local `VpnService` that picks a link per connection for other apps' traffic. It is
-  not built yet, is off by default, and would require the system VPN consent prompt. There is
-  no `VpnService` or VPN permission in the manifest; downloads are fully functional without
-  it.
+- **Fusion Routing (Beta)** — an optional local VPN in Settings. It captures IPv4 TCP and
+  UDP from every app except NetFusion; there is no per-app include/exclude picker yet. IPv6
+  is rejected with an immediate unreachable reply so apps fall back to IPv4; ICMP ping and
+  fragmented IPv4 packets are not relayed. Each flow is pinned to one link (no single-stream
+  bonding), and flows on a lost or disabled link are reset so the app reconnects on a healthy
+  link. IPv4 DNS is proxied through the pinned link; apps that hard-code their own DNS server
+  bypass the virtual resolver but still travel over the tunnel. Routing does not start at
+  boot and is turned off whenever Android revokes VPN permission.
 - **Custom folder support depends on the provider** — a chosen folder must expose seekable
   read/write document access for ranged chunks (local storage and SD cards do); cloud
   document providers may not support this. New downloads use the chosen folder, while

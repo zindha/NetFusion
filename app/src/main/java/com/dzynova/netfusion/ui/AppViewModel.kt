@@ -16,6 +16,7 @@ import com.dzynova.netfusion.model.LinkIds
 import com.dzynova.netfusion.model.LinkSnapshot
 import com.dzynova.netfusion.model.Transport
 import com.dzynova.netfusion.net.AvailableLink
+import com.dzynova.netfusion.service.FusionVpnService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +34,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     val settings: StateFlow<AppSettings> = container.settings.settings
     val today: StateFlow<Map<String, Long>> = container.ledger.today
     val linkError: StateFlow<String?> = container.links.error
+    val routingActive: StateFlow<Boolean> = container.routingActive
 
     val links: StateFlow<List<LinkSnapshot>> = combine(
         container.links.links,
@@ -109,6 +111,23 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     fun setDownloadTreeUri(uri: String?) = container.settings.setDownloadTreeUri(uri)
 
     fun setNotifications(enabled: Boolean) = container.settings.setNotifications(enabled)
+
+    fun setFusionRouting(enabled: Boolean) {
+        if (enabled) {
+            container.settings.setFusionRouting(true)
+            val failure = runCatching {
+                FusionVpnService.start(container.appContext)
+            }.exceptionOrNull()
+            if (failure != null) {
+                container.settings.setFusionRouting(false)
+                container.setRoutingActive(false)
+            }
+        } else {
+            container.settings.setFusionRouting(false)
+            runCatching { FusionVpnService.stop(container.appContext) }
+            container.setRoutingActive(false)
+        }
+    }
 
     fun resetTraffic() = container.ledger.resetToday()
 
