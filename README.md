@@ -4,19 +4,59 @@ An Android download manager that splits one file across Wi-Fi and mobile data at
 time. No account, no backend, no relay — every byte travels directly between the phone and
 the host that serves the file.
 
+## Download
+
+Current release: **v1.0.3** (versionCode 4), Android 8.0+ (API 26).
+
+- [NetFusion-v1.0.3.apk](https://github.com/zindha/NetFusion/releases/download/v1.0.3/NetFusion-v1.0.3.apk)
+  — signed minified release APK (3,674,699 bytes). Install directly on a device.
+- [NetFusion-v1.0.3.aab](https://github.com/zindha/NetFusion/releases/download/v1.0.3/NetFusion-v1.0.3.aab)
+  — signed Android App Bundle (5,761,230 bytes) for Play Store upload.
+
+SHA-256 checksums of the published assets:
+
+```
+797ba90841eba26d3bf011640ed6bcae44843585eb4f9150ce2464a74e599936  NetFusion-v1.0.3.apk
+e49e95a2f30a8bb89c84116684bd6b4be0e55e49a3ca04ea8a1492aa279e5bf3  NetFusion-v1.0.3.aab
+```
+
+Release signing certificate SHA-256:
+`C7:65:2F:0D:79:ED:B6:68:F1:69:77:1B:BD:C6:B0:5C:6B:36:FC:06:55:95:A0:5D:95:16:B2:F4:B9:25:2A:89`
+
 ## What it does
 
-- Paste or share a direct `http(s)` file link.
+- Paste or share a direct `http(s)` file link (share sheet, the add sheet, or the in-app
+  browser intercepting a file download).
 - NetFusion probes the URL with a `Range: bytes=0-0` request, learns the real size, and
-  cuts the file into chunks (1–8 MB depending on size).
+  cuts the file into chunks: 1 MB up to 16 MB, 4 MB up to 256 MB, 8 MB above that.
 - Per-link workers pull chunks from a shared queue, so the faster link naturally takes more
   work. Up to 6 workers total, at most 4 per link.
-- Progress, per-link share, and live speed are shown while the transfer runs.
+- Progress, per-link share, live speed, and ETA are shown while the transfer runs.
+- One transfer is active at a time; links added while a transfer runs wait in a queue.
 - Completed files land in the shared Downloads folder under `Download/NetFusion/<category>`
   and open through the system viewer; no storage permission is requested. On Android 10+ the
   transfer writes directly into a pending MediaStore item that is published on completion;
-  below Android 10 files stay in the app-specific directory (the shared folder is not
-  writable there without legacy permissions).
+  on Android 8–9 files stay in the app-specific directory (the shared folder is not writable
+  there without legacy storage permissions, which the app does not ask for).
+
+## Screens
+
+The bottom bar has four tabs:
+
+- **Downloads** — throughput instrument with a live waveform, per-link channel panel,
+  filter chips (`All`, `Active`, `Queue`, `Done`), and the transfer list. Each task can be
+  paused, resumed/retried, canceled, deleted, or opened when completed. Statuses are
+  Queued, Probing, Downloading, Paused, Done, Failed, and Canceled.
+- **Links** — Wi-Fi and cellular status and switches, the mobile-data consent flow,
+  "Use this link" and "Cellular joins: BOOST / ALWAYS" controls, the Tune panel with
+  per-link speed caps and the daily cellular budget, usage today per link, a short
+  "How fusion works" explainer, and the reset-counters action.
+- **Browser** — a minimal in-app WebView browser (address bar, back/forward/reload,
+  loading strip). Direct file links are intercepted and offered to NetFusion through a
+  confirmation dialog instead of being handed to the system browser.
+- **Settings** — Interface (download notifications), Data (reset today's counters, fixed
+  downloads folder path), Routing (disabled Fusion Routing placeholder), Privacy (summary
+  and a link to the privacy policy), and About (app version and build info).
 
 ## How two links are used without a server
 
@@ -43,88 +83,158 @@ is why each byte remains direct and no server is involved.
 
 Consequences worth knowing:
 
-- Hosts that ignore `Range` or gzip on the fly fall back to a normal single-link download.
+- Hosts that ignore `Range` (answer `200` with the whole file) fall back to a normal
+  single-link stream, which cannot be split or resumed.
+- Hosts that compress on the fly are rejected with a clear error: a changing representation
+  cannot be split or verified.
 - Some carriers or phones refuse to keep both radios up; the app surfaces that instead of
   failing silently.
 - Mobile data is metered. Fusion stays off until the user consents, and a daily budget can
   stop cellular use mid-transfer.
+- Direct `http(s)` file links only. HLS/streaming capture, magnet links, and custom request
+  headers are not supported.
 
-## Cost guardrails
+## Reliability model
 
-- Cellular assist is off by default and requires an explicit confirmation dialog.
-- Per-link speed caps and a global cap (token buckets applied inside the read loop).
-- A cellular daily budget; once reached, the link is dropped from allocation.
-- Per-link counters persisted daily, with a reset action.
+- A sidecar journal records completed chunk indices and any straggler splits, saved roughly
+  every three seconds, when a split is carved, and when a transfer pauses or ends, using an
+  atomic write.
+- Pausing, process death, or the Android 15 foreground-service timeout leaves the task
+  paused; resuming continues from the journal instead of restarting.
+- After an interrupted or network-failed transfer, NetFusion auto-resumes when a usable link
+  returns (same consent and budget rules apply). User-paused and system-paused tasks stay
+  paused until resumed explicitly.
+- Chunks send `If-Range` with the stored validator, and each response's ETag/Last-Modified and
+  total size are checked. If the remote file changes, partial state is removed and the task
+  fails with a clear message rather than writing a corrupt file.
+- Redirects are validated hop by hop using the same bound-network DNS: a redirect to a
+  private, loopback, or link-local address, or an HTTPS-to-HTTP downgrade, is rejected.
+- A link that fails three times is dropped and its chunks are retried elsewhere. Per-chunk
+  failures are retried with a short back-off.
+- A 45-second no-progress watchdog fails the task instead of hanging.
+- Consent and budget gates are checked at probe, resume, dispatch, and every body read;
+  concurrent workers reserve their byte allowance before reading.
+- A foreground `dataSync` service (with a notification) keeps the active transfer alive. If
+  Android refuses the service start or the six-hour foreground budget runs out, the task is
+  paused with a reason instead of being killed mid-chunk.
+- A single-stream fallback is not resumable. Pending output belongs to its task, so cleaning
+  up a failed stream never deletes another task's same-named file.
+- Settings and task state are persisted as `SharedPreferences` plus a Gson-written JSON file.
+  Browser session headers live only in memory and are never written to task or journal JSON.
+
+## Endgame and cost control
+
+- **Straggler split** — when workers idle over an empty queue, the in-flight chunk with
+  more than 2 MB left (and the most bytes remaining) is split at its progress midpoint and
+  an idle worker fetches the tail, so a slow link cannot stretch the end of a run. The split
+  is journaled, so resume keeps the same geometry.
+- **Cellular boost lane** — with Wi-Fi available, cellular joins mid-transfer only after
+  Wi-Fi stays under 2 MB/s for 10 s, and stands down once Wi-Fi holds above 4 MB/s for 15 s.
+  Budget and speed caps still apply to it at all times. The Links tab has a
+  "Cellular joins: BOOST / ALWAYS" toggle — ALWAYS fetches over both links from the first
+  byte.
+- **Cellular consent** — fusion is off by default and needs an explicit confirmation dialog
+  that states it uses the data plan, keeps cellular alive under Wi-Fi, applies only to
+  downloads started in NetFusion, and can be limited or turned off at any time.
+- **Per-link speed caps** — Wi-Fi and mobile-data sliders, 0–50 MB/s (`UNLIMITED` at zero),
+  enforced by token buckets inside the read loop.
+- **Daily cellular budget** — 0–20 GB (`NO LIMIT` at zero). Once reached, the cellular link
+  is dropped from allocation and its in-flight reads stop; remaining work moves to other
+  links.
+- **Global speed cap** — `AppSettings.globalCapBytesPerSecond` and its engine-side `RateGate`
+  are implemented for both ranged and single-stream downloads, but there is no UI control for
+  it yet (see Known limitations).
+- **Daily counters** — traffic is tracked per link and persisted daily; counters can be reset
+  from Links or Settings.
+
+## Browser and session handoff
+
+- The browser is a single-window WebView with JavaScript enabled, file/content access off,
+  and mixed content blocked. Plain `http://` links are flagged in the UI and get an explicit
+  cleartext warning before a download starts.
+- When the browser intercepts a direct file download, the origin page's cookies, the WebView
+  user agent, and a sanitized referrer are passed to the download through an in-memory
+  request context.
+- Cookies are sent only to the original origin. On cross-origin requests `Cookie`,
+  `Authorization`, and `Referer` are stripped, and https referrers are not sent to http
+  targets. Session headers are excluded from task and journal persistence.
+
+## Permissions and privacy
+
+Manifest permissions:
+
+- `INTERNET` — fetch links directly from the host.
+- `ACCESS_NETWORK_STATE` — enumerate Wi-Fi, cellular, and Ethernet networks and their
+  capabilities.
+- `CHANGE_NETWORK_STATE` — request that Android keeps mobile data up while fusion is on.
+- `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_DATA_SYNC` — run the active transfer as a
+  foreground service with a notification.
+- `POST_NOTIFICATIONS` — show transfer progress and budget notices (Android 13+).
+
+There is no storage permission: files are written through MediaStore on Android 10+ and into
+app-specific storage on Android 8–9. There is no account, analytics, or relay; the download
+URL is sent only to the host that serves it. Auto backup is disabled
+(`android:allowBackup="false"`). Cleartext HTTP is allowed because the app accepts `http://`
+links, with the warning described above. Privacy policy:
+<https://dzynova.pages.dev/privacy/netfusion>.
 
 ## Project layout
 
 ```
-app/                 Compose UI, navigation, foreground service, DI container
-core/model/          DownloadTask, Chunk, LinkSnapshot, EngineState
-core/net/            LinkProvider (per-network OkHttp clients), TrafficLedger
-core/download/       Probe, ChunkPlanner, journal, repository, RateGate, DownloadEngine
+app/                 Compose UI, navigation, foreground DownloadService, AppContainer,
+                     WebView browser, submission state machine
+core/model/          DownloadTask, Chunk, LinkSnapshot, EngineState, lifecycle, pause reasons
+core/net/            LinkProvider (per-network OkHttp clients, DNS, redirect guard),
+                     TrafficLedger
+core/download/       Probe, ChunkPlanner, journal, repository, RateGate, BoostController,
+                     DownloadEngine, SettingsStore
+gradle/              Gradle wrapper and its configuration
+tools/               Icon generator and Play Store screenshot helper scripts (development only)
 ```
 
-Manual dependency injection lives in `AppContainer`; settings and task state are persisted
-with `SharedPreferences` and a Gson-written JSON file, which keeps the build free of KSP and
+Manual dependency injection lives in `AppContainer`. The build deliberately has no KSP or
 annotation processors.
 
 ## Build
 
-Requires JDK 17 and the Android SDK with platform 35.
+Requires JDK 17 and the Android SDK with platform 36 (`compileSdk`/`targetSdk` 36,
+`minSdk` 26). The project uses Gradle 8.11.1 (wrapper), Android Gradle Plugin 8.9.1,
+Kotlin 2.2.20, Compose BOM 2025.01.00, OkHttp 4.12.0, Gson 2.11.0, and coroutines 1.10.1.
 
 ```bash
 # Windows (PowerShell)
-$env:JAVA_HOME="C:\Program Files\Eclipse Adoptium\jdk-17.0.19.10-hotspot"
+$env:JAVA_HOME="C:\Program Files\Android\Android Studio\jbr"
 .\gradlew.bat :app:assembleDebug
 
-# Unit tests
+# macOS / Linux
+./gradlew :app:assembleDebug
+
+# Unit tests (debug + release variants for Android modules)
 .\gradlew.bat test
 
-# Play Store bundle (unsigned; sign with your own upload key)
-.\gradlew.bat :app:bundleRelease
+# Lint both variants
+.\gradlew.bat :app:lintDebug :app:lintRelease
+
+# Release builds (requires signing setup below)
+.\gradlew.bat :app:assembleRelease :app:bundleRelease
 ```
 
 Outputs:
 
 - `app/build/outputs/apk/debug/app-debug.apk`
+- `app/build/outputs/apk/release/app-release.apk`
 - `app/build/outputs/bundle/release/app-release.aab`
 
-The debug build uses application ID `com.dzynova.netfusion.debug` so it can sit next to a
-release install.
+The debug build uses application ID `com.dzynova.netfusion.debug` and a `-debug` version
+suffix, so it can sit next to a release install.
 
-## Reliability model
-
-- A sidecar journal records completed chunk indices every few seconds.
-- Pausing, process death, or the Android 15 foreground-service timeout leaves the task
-  paused; resuming continues from the journal instead of restarting.
-- ETag/Last-Modified and total size are checked per chunk; if the remote file changes the
-  task fails with a clear message rather than writing a corrupt file.
-- A link that fails three times is dropped and its chunks are retried elsewhere.
-- A 45-second no-progress watchdog fails the task instead of hanging.
-
-## Endgame and cost control
-
-- Straggler split: when workers idle over an empty queue, the in-flight chunk with the most
-  bytes left is split at its progress midpoint and an idle worker fetches the tail, so a
-  slow link cannot stretch the end of a run. The split is journaled, so resume keeps the
-  same geometry.
-- Cellular is a boost lane by default: with Wi-Fi available it joins mid-transfer only
-  after Wi-Fi stays under 2 MB/s for 10 s, and stands down once Wi-Fi holds above 4 MB/s
-  for 15 s. Budget and speed caps still apply to it at all times. The Links tab has a
-  "Cellular joins: BOOST / ALWAYS" toggle — ALWAYS restores fetching from both links
-  from the first byte.
-
-## Settings
-
-- Download notifications
-- Reset daily counters
-- Storage location
-- Privacy summary
-- **Fusion Routing (Beta)** — a disabled placeholder. A future version may add an optional
-  local `VpnService` that picks a link per connection for other apps. It is not built yet,
-  is off by default, and would require the system VPN consent prompt. Downloads are fully
-  functional without it.
+Release builds are minified with R8 and use resource shrinking. Release signing reads
+`keystore.properties` from the repo root (gitignored; keys `storeFile`, `storePassword`,
+`keyAlias`, `keyPassword`), or a file passed with
+`-Pnetfusion.signingProps=/path/to/file`. `storeFile` is resolved relative to the repo root,
+and the keystore itself is gitignored. Release signing requires a configured keystore;
+without one, Gradle cannot produce a signed release artifact. R8 prints Kotlin-metadata
+compatibility warnings during shrinking; they are non-blocking and the build succeeds.
 
 ## Status
 
@@ -135,5 +245,54 @@ Verified on a Pixel 7 API 34 emulator:
 - Kill during transfer at 31%, relaunch (task restored as paused), resume, completion with
   matching MD5.
 - Minified release APK (R8) completed the same 40 MB download with a matching MD5.
-- 17 unit tests for chunk planning, `Content-Range` parsing, journal round-trips, and probe
-  behaviour (range support, whole-file fallback, gzip rejection).
+- UI review of all four screens in light and dark themes, consent and tuning states, add-link
+  sheet, browser download confirmation, and 130% display type.
+
+Automated checks at v1.0.3:
+
+- 84 JUnit tests across 15 test suites (app 8, core/download 55, core/model 13, core/net 8),
+  run for both debug and release variants. Coverage includes chunk planning and split
+  candidates, `Content-Range` parsing, probe behaviour (range support, 200 fallback, gzip
+  rejection, 416, header parsing), journal round-trips and split restoration, chunk merge and
+  rate gates, boost control, redirect guard, ledger flush, browser request context, media
+  store resume, download regression scenarios (consent, budgets, validators, cancellation,
+  stale counters), submission state machine, and download lifecycle.
+- Lint: 0 errors and 17 non-blocking warnings per variant (dependency-update notices,
+  icon/resource suggestions, backup rules, SDK suggestions, and a SAM-instance warning).
+- Release artifacts built and signed with the upload key; `apksigner verify` passes
+  (APK Signature Scheme v2) and the AAB passes `jarsigner -verify`. Published v1.0.3 asset
+  checksums match the local builds.
+
+Not yet verified on physical hardware: real dual-radio handover on carrier networks,
+OEM-specific background restrictions, MediaStore behaviour across devices, and the Android 15
+foreground-service timeout on a device (the handling is implemented and the code paths are
+covered by unit tests).
+
+## Known limitations and roadmap
+
+- **Fusion Routing (Beta)** — a disabled placeholder in Settings. A future version may add an
+  optional local `VpnService` that picks a link per connection for other apps' traffic. It is
+  not built yet, is off by default, and would require the system VPN consent prompt. There is
+  no `VpnService` or VPN permission in the manifest; downloads are fully functional without
+  it.
+- **Global speed cap UI** — the setting and engine enforcement exist, but no control is
+  exposed in the app yet.
+- **Storage location** — files always go to Downloads/NetFusion; the Settings row is
+  informational and there is no destination picker.
+- **One active transfer** — additional downloads queue behind the current one; parallel
+  downloads are not supported.
+- **No boot auto-resume** — there is no boot receiver; tasks restored after a process restart
+  come back paused and wait for resume (interrupted tasks may auto-resume on a connectivity
+  change).
+- **Session handoff is memory-only** — an authenticated task restored after process death may
+  need to be resubmitted from the browser to restore its session.
+- **Budget accounting** counts download-body bytes only; TLS/HTTP overhead and transport
+  buffers add carrier usage beyond that count.
+- **Android 8–9 storage** uses the app-specific directory because the shared Downloads folder
+  is not writable there without legacy storage permissions.
+- **Non-blocking build notices** — the 17 lint warnings and the R8 Kotlin-metadata warnings
+  remain; dependencies have not been broadly upgraded.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
