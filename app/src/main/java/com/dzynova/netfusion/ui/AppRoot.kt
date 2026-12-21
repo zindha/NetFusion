@@ -87,6 +87,8 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
     val engine by vm.engine.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val routingActive by vm.routingActive.collectAsStateWithLifecycle()
+    val routingStarting by vm.routingStarting.collectAsStateWithLifecycle()
+    val routingError by vm.routingError.collectAsStateWithLifecycle()
     val linkError by vm.linkError.collectAsStateWithLifecycle()
     val submitting by vm.isSubmitting.collectAsStateWithLifecycle()
     val submitError by vm.submitError.collectAsStateWithLifecycle()
@@ -198,6 +200,8 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
                 else -> SettingsScreen(
                     settings = settings,
                     routingActive = routingActive,
+                    routingStarting = routingStarting,
+                    routingError = routingError,
                     onNotifications = vm::setNotifications,
                     onRouting = { enabled ->
                         if (enabled) {
@@ -206,6 +210,15 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
                             vm.setFusionRouting(false)
                         }
                     },
+                    onRetryRouting = {
+                        val consent = VpnService.prepare(context)
+                        if (consent != null) {
+                            vpnConsent.launch(consent)
+                        } else {
+                            vm.setFusionRouting(true)
+                        }
+                    },
+                    onDismissRoutingError = vm::clearRoutingError,
                     onResetTraffic = vm::resetTraffic,
                     onChooseFolder = { folderPicker.launch(null) },
                     onResetFolder = { vm.setDownloadTreeUri(null) },

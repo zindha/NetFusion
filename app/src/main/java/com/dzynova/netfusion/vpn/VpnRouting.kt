@@ -72,3 +72,36 @@ object RoutingPolicy {
         else -> 3
     }
 }
+
+/** Human-readable status line for the Fusion Routing foreground notification. */
+object RoutingStatus {
+    fun text(
+        links: List<RoutingCandidate>,
+        labels: Map<String, String>,
+        settings: AppSettings,
+        cellularBytesToday: Long,
+    ): String {
+        val ordered = links.sortedBy { RoutingPolicy.priority(it.id) }
+        val allowedIds = RoutingPolicy.candidates(ordered, settings, cellularBytesToday)
+            .map { it.id }
+            .toSet()
+        val allowedLabels = ordered
+            .filter { it.id in allowedIds }
+            .mapNotNull { labels[it.id] }
+        val base = if (allowedLabels.isEmpty()) {
+            "Waiting for an enabled link"
+        } else {
+            "Using ${allowedLabels.joinToString(" + ")} · local only"
+        }
+        val cellular = ordered.firstOrNull { it.isCellular } ?: return base
+        val note = when {
+            !settings.isEnabled(cellular.id) -> "mobile disabled"
+            !settings.cellularConsent -> "mobile consent off"
+            settings.cellularDailyBudgetBytes
+                ?.let { cellularBytesToday >= it } == true -> "mobile budget reached"
+            cellular.id !in allowedIds -> "mobile standby"
+            else -> null
+        }
+        return if (note == null) base else "$base · $note"
+    }
+}

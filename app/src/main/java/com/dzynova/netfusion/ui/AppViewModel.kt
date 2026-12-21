@@ -20,6 +20,7 @@ import com.dzynova.netfusion.service.FusionVpnService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -35,6 +36,11 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     val today: StateFlow<Map<String, Long>> = container.ledger.today
     val linkError: StateFlow<String?> = container.links.error
     val routingActive: StateFlow<Boolean> = container.routingActive
+    val routingStarting: StateFlow<Boolean> = container.routingStarting
+    val routingError: StateFlow<String?> = container.routingError
+
+    @Volatile
+    private var routingStartAttempt = 0L
 
     val links: StateFlow<List<LinkSnapshot>> = combine(
         container.links.links,
@@ -114,19 +120,52 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setFusionRouting(enabled: Boolean) {
         if (enabled) {
+            if (container.routingActive.value || container.routingStarting.value) return
+            val attempt = ++routingStartAttempt
+            container.setRoutingError(null)
+            container.setRoutingStarting(true)
             container.settings.setFusionRouting(true)
             val failure = runCatching {
                 FusionVpnService.start(container.appContext)
             }.exceptionOrNull()
             if (failure != null) {
-                container.settings.setFusionRouting(false)
-                container.setRoutingActive(false)
+                failRouting(
+                    "Could not start Fusion Routing. Check that another VPN is not active " +
+                        "and try again.",
+                )
+                return
+            }
+            container.scope.launch {
+                delay(ROUTING_START_TIMEOUT_MS)
+                if (attempt == routingStartAttempt &&
+                    container.routingStarting.value &&
+                    !container.routingActive.value &&
+                    container.routingError.value == null
+                ) {
+                    failRouting(
+                        "Fusion Routing did not start. Check that another VPN is not active " +
+                            "and try again.",
+                    )
+                    runCatching { FusionVpnService.stop(container.appContext) }
+                }
             }
         } else {
+            routingStartAttempt++
             container.settings.setFusionRouting(false)
             runCatching { FusionVpnService.stop(container.appContext) }
+            container.setRoutingError(null)
             container.setRoutingActive(false)
+            container.setRoutingStarting(false)
         }
+    }
+
+    fun clearRoutingError() = container.setRoutingError(null)
+
+    private fun failRouting(message: String) {
+        container.settings.setFusionRouting(false)
+        container.setRoutingActive(false)
+        container.setRoutingError(message)
+        container.setRoutingStarting(false)
     }
 
     fun resetTraffic() = container.ledger.resetToday()
@@ -163,6 +202,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     companion object {
+        private const val ROUTING_START_TIMEOUT_MS = 10_000L
+
         fun factory(container: AppContainer): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")

@@ -133,9 +133,12 @@ server (or `1.1.1.1` when Android reports none).
   ICMPv6 "administratively prohibited" unreachable so apps fall back to IPv4. ICMP and
   fragmented IPv4 packets are dropped rather than relayed.
 - **Lifecycle** — starting requires the disclosure dialog and Android's `VpnService.prepare`
-  consent. A foreground `specialUse` notification shows the active links and a Stop action;
-  stopping from the notification, the Settings switch, or Android's VPN revoke clears the
-  preference and closes all flows. There is no boot receiver or auto-start for routing.
+  consent. The Settings switch shows a Starting state, and a foreground `specialUse`
+  notification updates live as eligible links, cellular consent, BOOST standby, or the daily
+  budget change; it also carries a Stop action. Stopping from the notification, the Settings
+  switch, or Android's VPN revoke clears the preference and closes all flows. Start failures
+  appear as a Routing fault panel with Try again and Dismiss actions. A stale saved preference
+  from a killed process is cleared on launch because routing never auto-starts.
 
 This is per-connection link selection, not stream bonding: one TCP or QUIC stream is never
 split across both links, and there is no remote relay of any kind.
@@ -314,7 +317,7 @@ Verified on a Pixel 7 API 34 emulator:
 
 Automated checks at v1.0.3 (plus the Phase 2.1–2.5 additions on `main`):
 
-- 109 JUnit tests across 17 test suites (app 16, core/download 70, core/model 15, core/net
+- 111 JUnit tests across 17 test suites (app 18, core/download 70, core/model 15, core/net
   8), run for both debug and release variants. Coverage includes chunk planning and split
   candidates, `Content-Range` parsing, probe behaviour (range support, 200 fallback, gzip
   rejection, 416, header parsing), journal round-trips and split restoration, chunk merge and
@@ -325,8 +328,9 @@ Automated checks at v1.0.3 (plus the Phase 2.1–2.5 additions on `main`):
   three-slot limit, independent pause, shared global cap), submission state machine,
   download lifecycle (including boot-resume candidacy), Settings persistence, storage-folder
   labels, and Fusion Routing (IPv4/TCP/UDP packet parse/build and checksums, MSS options,
-  IPv6 unreachable rejection, BOOST/ALWAYS/consent/budget link policy, reset when no link is
-  usable, and loopback TCP/UDP relay flows).
+  IPv6 unreachable rejection, BOOST/ALWAYS/consent/budget link policy, notification status
+  text for standby/budget/consent states, reset when no link is usable or a pinned link is
+  lost, and loopback TCP/UDP relay flows).
 - Lint: 0 errors and 16 non-blocking warnings per variant (dependency-update notices,
   icon/resource suggestions, backup rules, SDK suggestions, a SAM-instance warning in
   `DownloadService`, and one KTX suggestion).

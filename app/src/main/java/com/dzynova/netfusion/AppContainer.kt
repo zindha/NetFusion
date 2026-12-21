@@ -37,14 +37,41 @@ class AppContainer(context: Context) {
     private val _routingActive = MutableStateFlow(false)
     val routingActive: StateFlow<Boolean> = _routingActive.asStateFlow()
 
+    private val _routingStarting = MutableStateFlow(false)
+    val routingStarting: StateFlow<Boolean> = _routingStarting.asStateFlow()
+
+    private val _routingError = MutableStateFlow<String?>(null)
+    val routingError: StateFlow<String?> = _routingError.asStateFlow()
+
     fun setRoutingActive(active: Boolean) {
         _routingActive.value = active
+        if (active) {
+            _routingStarting.value = false
+            _routingError.value = null
+        }
+    }
+
+    fun setRoutingStarting(starting: Boolean) {
+        _routingStarting.value = starting
+        if (starting) _routingError.value = null
+    }
+
+    fun setRoutingError(message: String?) {
+        _routingError.value = message
+        if (message != null) {
+            _routingActive.value = false
+            _routingStarting.value = false
+        }
     }
 
     /** Completes once persisted tasks are loaded and the engine worker loop has started. */
     val ready = CompletableDeferred<Unit>()
 
     init {
+        // Routing never auto-starts. A leftover preference can only come from a process
+        // that died with its tunnel, so clear it instead of showing stale intent.
+        if (settings.settings.value.fusionRouting) settings.setFusionRouting(false)
+
         links.start()
         links.setCellularAssist(settings.settings.value.cellularAssist)
 

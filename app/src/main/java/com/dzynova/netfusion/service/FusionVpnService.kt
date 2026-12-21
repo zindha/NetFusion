@@ -26,6 +26,7 @@ import com.dzynova.netfusion.vpn.OutboundLink
 import com.dzynova.netfusion.vpn.PacketSink
 import com.dzynova.netfusion.vpn.RoutingCandidate
 import com.dzynova.netfusion.vpn.RoutingPolicy
+import com.dzynova.netfusion.vpn.RoutingStatus
 import com.dzynova.netfusion.vpn.TrafficGate
 import com.dzynova.netfusion.vpn.VpnConstants
 import com.dzynova.netfusion.vpn.VpnForwarder
@@ -58,6 +59,8 @@ class FusionVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
     private val linkLock = Any()
+    private val notificationLock = Any()
+    private var lastNotificationText: String? = null
 
     private var tun: ParcelFileDescriptor? = null
     private var forwarder: VpnForwarder? = null
@@ -79,6 +82,7 @@ class FusionVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             container.settings.setFusionRouting(false)
+            container.setRoutingError(null)
             stopRouting()
             return START_NOT_STICKY
         }
@@ -96,7 +100,9 @@ class FusionVpnService : VpnService() {
         }.isSuccess
         if (!promoted) {
             container.settings.setFusionRouting(false)
-            container.setRoutingActive(false)
+            container.setRoutingError(
+                "Android did not allow Fusion Routing to run in the foreground.",
+            )
             stopSelf()
             return START_NOT_STICKY
         }
@@ -182,6 +188,7 @@ class FusionVpnService : VpnService() {
                 container.ledger.today,
             ) { _, _, _ -> }.collect {
                 synchronized(lock) { forwarder }?.dropUnusableLinks(gate::usable)
+                updateNotification()
             }
         }
     }
@@ -201,6 +208,9 @@ class FusionVpnService : VpnService() {
                 Handler(Looper.getMainLooper()).post {
                     if (!stopping) {
                         container.settings.setFusionRouting(false)
+                        container.setRoutingError(
+                            "The local tunnel closed unexpectedly. Turn Fusion Routing on to try again.",
+                        )
                         stopRouting()
                     }
                 }
@@ -238,6 +248,10 @@ class FusionVpnService : VpnService() {
 
     private fun failStart() {
         container.settings.setFusionRouting(false)
+        container.setRoutingError(
+            "Fusion Routing could not open the local tunnel. Check that another VPN is not " +
+                "active and try again.",
+        )
         stopRouting()
     }
 
@@ -259,35 +273,43 @@ class FusionVpnService : VpnService() {
         reader?.interrupt()
         runCatching {
             container.setRoutingActive(false)
+            container.setRoutingStarting(false)
             container.links.setServiceActive(SERVICE_TAG, false)
         }
     }
 
+    private fun notificationText(): String {
+        val live = container.links.links.value.values
+        val candidates = live.map { RoutingCandidate(it.id, it.isCellular) }
+        val labels = live.associate { it.id to it.label }
+        return RoutingStatus.text(
+            links = candidates,
+            labels = labels,
+            settings = container.settings.settings.value,
+            cellularBytesToday = container.ledger.bytesToday(LinkIds.CELLULAR),
+        )
+    }
+
     private fun updateNotification() {
         if (stopping) return
+        val text = notificationText()
+        val changed = synchronized(notificationLock) {
+            if (text == lastNotificationText) {
+                false
+            } else {
+                lastNotificationText = text
+                true
+            }
+        }
+        if (!changed) return
         runCatching {
             getSystemService(NotificationManager::class.java)
-                ?.notify(NOTIFICATION_ID, buildNotification())
+                ?.notify(NOTIFICATION_ID, buildNotification(text))
         }
     }
 
-    private fun buildNotification(): android.app.Notification {
-        val settingsNow = container.settings.settings.value
-        val live = container.links.links.value.values
-        val candidates = live
-            .map { RoutingCandidate(it.id, it.isCellular) }
-            .sortedBy { RoutingPolicy.priority(it.id) }
-        val allowedIds = RoutingPolicy.candidates(
-            candidates,
-            settingsNow,
-            container.ledger.bytesToday(LinkIds.CELLULAR),
-        ).map { it.id }.toSet()
-        val labels = live.filter { it.id in allowedIds }.map { it.label }
-        val text = if (labels.isEmpty()) {
-            "Waiting for an enabled link"
-        } else {
-            "Using ${labels.joinToString(" + ")} · local only"
-        }
+    private fun buildNotification(text: String = notificationText()): android.app.Notification {
+        synchronized(notificationLock) { lastNotificationText = text }
         val stopIntent = PendingIntent.getService(
             this,
             STOP_REQUEST_CODE,

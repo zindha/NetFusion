@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -44,8 +46,12 @@ import java.io.File
 fun SettingsScreen(
     settings: AppSettings,
     routingActive: Boolean,
+    routingStarting: Boolean,
+    routingError: String?,
     onNotifications: (Boolean) -> Unit,
     onRouting: (Boolean) -> Unit,
+    onRetryRouting: () -> Unit,
+    onDismissRoutingError: () -> Unit,
     onResetTraffic: () -> Unit,
     onChooseFolder: () -> Unit,
     onResetFolder: () -> Unit,
@@ -175,7 +181,11 @@ fun SettingsScreen(
             SectionHeader(
                 title = "Routing",
                 index = "03",
-                trailing = if (routingActive) "On" else "Beta",
+                trailing = when {
+                    routingActive -> "On"
+                    routingStarting -> "Starting"
+                    else -> "Beta"
+                },
             )
 
             Row(
@@ -191,16 +201,24 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Badge(
-                            label = if (routingActive) "Active" else "Beta",
-                            color = if (routingActive) colors.secondary else colors.onSurfaceVariant,
+                            label = when {
+                                routingActive -> "Active"
+                                routingStarting -> "Starting"
+                                else -> "Beta"
+                            },
+                            color = when {
+                                routingActive -> colors.secondary
+                                routingStarting -> colors.primary
+                                else -> colors.onSurfaceVariant
+                            },
                         )
                     }
                     Spacer(Modifier.height(3.dp))
                     MonoText(
-                        text = if (routingActive) {
-                            "ON · LOCAL VPN · PER-CONNECTION"
-                        } else {
-                            "OFF · LOCAL VPN · PER-CONNECTION"
+                        text = when {
+                            routingActive -> "ON · LOCAL VPN · PER-CONNECTION"
+                            routingStarting -> "STARTING · LOCAL VPN · PER-CONNECTION"
+                            else -> "OFF · LOCAL VPN · PER-CONNECTION"
                         },
                         size = 10.5.sp,
                         letterSpacing = 0.8.sp,
@@ -209,10 +227,42 @@ fun SettingsScreen(
                     )
                 }
                 LineSwitch(
-                    checked = routingActive,
+                    checked = routingActive || routingStarting,
                     onCheckedChange = onRouting,
                     contentDescription = "Fusion Routing",
                 )
+            }
+
+            if (routingError != null) {
+                Spacer(Modifier.height(10.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.error.copy(alpha = 0.06f), MaterialTheme.shapes.small)
+                        .border(1.dp, colors.error.copy(alpha = 0.45f), MaterialTheme.shapes.small)
+                        .padding(12.dp),
+                ) {
+                    MonoText(
+                        text = "ROUTING\nFAULT",
+                        size = 11.sp,
+                        weight = FontWeight.Medium,
+                        letterSpacing = 1.2.sp,
+                        color = colors.error,
+                        maxLines = 2,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = routingError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.error,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        MiniButton(label = "Try again", onClick = onRetryRouting)
+                        Spacer(Modifier.width(8.dp))
+                        MiniButton(label = "Dismiss", onClick = onDismissRoutingError)
+                    }
+                }
             }
 
             Spacer(Modifier.height(10.dp))

@@ -317,6 +317,78 @@ class VpnRoutingTest {
         serverThread.join(2000)
     }
 
+    @Test
+    fun `routing status explains standby budget consent and no-link states`() {
+        val labels = mapOf(LinkIds.WIFI to "Wi-Fi", LinkIds.CELLULAR to "Mobile data")
+        val links = listOf(
+            RoutingCandidate(LinkIds.CELLULAR, true),
+            RoutingCandidate(LinkIds.WIFI, false),
+        )
+        val boost = AppSettings(cellularConsent = true, cellularBoostOnly = true)
+        assertEquals(
+            "Using Wi-Fi · local only · mobile standby",
+            RoutingStatus.text(links, labels, boost, 0L),
+        )
+        val always = boost.copy(cellularBoostOnly = false)
+        assertEquals(
+            "Using Wi-Fi + Mobile data · local only",
+            RoutingStatus.text(links, labels, always, 0L),
+        )
+        assertEquals(
+            "Using Wi-Fi · local only · mobile budget reached",
+            RoutingStatus.text(
+                links,
+                labels,
+                always.copy(cellularDailyBudgetBytes = 100L),
+                100L,
+            ),
+        )
+        assertEquals(
+            "Using Wi-Fi · local only · mobile consent off",
+            RoutingStatus.text(links, labels, boost.copy(cellularConsent = false), 0L),
+        )
+        assertEquals(
+            "Waiting for an enabled link",
+            RoutingStatus.text(emptyList(), labels, boost, 0L),
+        )
+    }
+
+    @Test
+    fun `flows on a lost link are reset with tcp rst`() {
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val serverThread = thread(name = "tcp-link-loss") {
+            runCatching {
+                server.accept().use { socket -> socket.getInputStream().read() }
+            }
+        }
+        val sink = QueueSink()
+        val link = LoopbackLink()
+        val forwarder = VpnForwarder(sink, { link }, AlwaysAllowGate)
+        val destinationPort = server.localPort
+        val syn = IpPacket.buildTcp(
+            source = clientIp,
+            destination = loopback,
+            sourcePort = 44000,
+            destinationPort = destinationPort,
+            sequence = 2000L,
+            acknowledgement = 0,
+            flags = TcpFlags.SYN,
+            window = 65535,
+            payload = ByteArray(0),
+            identification = 5,
+            mss = 1400,
+        )
+        forwarder.handlePacket(syn, syn.size)
+        assertNotNull(awaitTcp(sink, destinationPort) { it.hasSyn && it.hasAck })
+
+        forwarder.dropUnusableLinks { false }
+        val reset = awaitTcp(sink, destinationPort) { it.hasRst }
+        assertNotNull("Expected RST after the pinned link became unusable", reset)
+        forwarder.closeAll()
+        runCatching { server.close() }
+        serverThread.join(2000)
+    }
+
     private fun awaitTcp(
         sink: QueueSink,
         fromServerPort: Int,
