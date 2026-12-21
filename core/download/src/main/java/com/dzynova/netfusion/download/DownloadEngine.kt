@@ -69,7 +69,7 @@ class DownloadEngine(
     private val scope: CoroutineScope,
 ) {
     private val prober = RemoteProber()
-    private val store = DownloadStore(context)
+    private val store = DownloadStore(context) { settings.settings.value.downloadTreeUri }
     private val journalStore = JournalStore(store.dir)
 
     private val _state = MutableStateFlow(EngineState())

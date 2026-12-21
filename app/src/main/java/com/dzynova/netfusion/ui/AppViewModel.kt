@@ -3,6 +3,7 @@ package com.dzynova.netfusion.ui
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -105,6 +106,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setGlobalCap(bytesPerSecond: Long?) = container.settings.setGlobalCap(bytesPerSecond)
 
+    fun setDownloadTreeUri(uri: String?) = container.settings.setDownloadTreeUri(uri)
+
     fun setNotifications(enabled: Boolean) = container.settings.setNotifications(enabled)
 
     fun resetTraffic() = container.ledger.resetToday()
@@ -112,15 +115,28 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     fun open(context: Context, task: DownloadTask) {
         val path = task.localPath ?: return
         val appContext = context.applicationContext
-        val uri = if (path.startsWith("content:")) {
-            Uri.parse(path)
-        } else {
-            val file = File(path)
-            if (!file.exists()) return
-            FileProvider.getUriForFile(appContext, "${appContext.packageName}.files", file)
+        val contentUri = if (path.startsWith("content:")) path.toUri() else null
+        val uri = when {
+            contentUri != null && contentUri.authority == "media" -> contentUri
+            contentUri != null -> Uri.Builder()
+                .scheme("content")
+                .authority("${appContext.packageName}.proxy")
+                .appendPath("file")
+                .appendQueryParameter("uri", path)
+                .build()
+            else -> {
+                val file = File(path)
+                if (!file.exists()) return
+                FileProvider.getUriForFile(appContext, "${appContext.packageName}.files", file)
+            }
         }
+        val type = task.contentType
+            ?: contentUri?.let {
+                runCatching { appContext.contentResolver.getType(it) }.getOrNull()
+            }
+            ?: "*/*"
         val view = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, task.contentType ?: "*/*")
+            .setDataAndType(uri, type)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         val chooser = Intent.createChooser(view, "Open with")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

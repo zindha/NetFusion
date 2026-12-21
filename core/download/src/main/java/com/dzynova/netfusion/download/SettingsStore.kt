@@ -20,6 +20,8 @@ data class AppSettings(
     val cellularCapBytesPerSecond: Long? = null,
     val cellularDailyBudgetBytes: Long? = null,
     val globalCapBytesPerSecond: Long? = null,
+    /** Persisted read/write grant for a user-chosen SAF folder; null means the default location. */
+    val downloadTreeUri: String? = null,
     val notifications: Boolean = true,
 ) {
     fun isEnabled(linkId: String): Boolean = when (linkId) {
@@ -63,6 +65,9 @@ class SettingsStore(context: Context) {
     fun setGlobalCap(bytesPerSecond: Long?) =
         update { it.copy(globalCapBytesPerSecond = bytesPerSecond) }
 
+    fun setDownloadTreeUri(uri: String?) =
+        update { it.copy(downloadTreeUri = uri?.takeIf { value -> value.isNotBlank() }) }
+
     fun setNotifications(enabled: Boolean) = update { it.copy(notifications = enabled) }
 
     private fun update(transform: (AppSettings) -> AppSettings) {
@@ -82,6 +87,7 @@ class SettingsStore(context: Context) {
             .putLongOrRemove(KEY_CELLULAR_CAP, value.cellularCapBytesPerSecond)
             .putLongOrRemove(KEY_CELLULAR_BUDGET, value.cellularDailyBudgetBytes)
             .putLongOrRemove(KEY_GLOBAL_CAP, value.globalCapBytesPerSecond)
+            .putStringOrRemove(KEY_DOWNLOAD_TREE_URI, value.downloadTreeUri)
             .putBoolean(KEY_NOTIFICATIONS, value.notifications)
             .apply()
     }
@@ -96,6 +102,7 @@ class SettingsStore(context: Context) {
         cellularCapBytesPerSecond = prefs.getLongOrNull(KEY_CELLULAR_CAP),
         cellularDailyBudgetBytes = prefs.getLongOrNull(KEY_CELLULAR_BUDGET),
         globalCapBytesPerSecond = prefs.getLongOrNull(KEY_GLOBAL_CAP),
+        downloadTreeUri = prefs.getString(KEY_DOWNLOAD_TREE_URI, null),
         notifications = prefs.getBoolean(KEY_NOTIFICATIONS, true),
     )
 
@@ -105,6 +112,10 @@ class SettingsStore(context: Context) {
     private fun android.content.SharedPreferences.Editor.putLongOrRemove(key: String, value: Long?):
         android.content.SharedPreferences.Editor =
         if (value != null && value > 0L) putLong(key, value) else remove(key)
+
+    private fun android.content.SharedPreferences.Editor.putStringOrRemove(key: String, value: String?):
+        android.content.SharedPreferences.Editor =
+        if (!value.isNullOrBlank()) putString(key, value) else remove(key)
 
     private companion object {
         const val KEY_CELLULAR_ASSIST = "cellular_assist"
@@ -116,6 +127,7 @@ class SettingsStore(context: Context) {
         const val KEY_CELLULAR_CAP = "cellular_cap"
         const val KEY_CELLULAR_BUDGET = "cellular_daily_budget"
         const val KEY_GLOBAL_CAP = "global_cap"
+        const val KEY_DOWNLOAD_TREE_URI = "download_tree_uri"
         const val KEY_NOTIFICATIONS = "notifications"
     }
 }

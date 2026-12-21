@@ -38,6 +38,10 @@ Release signing certificate SHA-256:
   transfer writes directly into a pending MediaStore item that is published on completion;
   on Android 8–9 files stay in the app-specific directory (the shared folder is not writable
   there without legacy storage permissions, which the app does not ask for).
+- In Settings → Data → Downloads folder, Android's system folder picker (Storage Access
+  Framework) can select another destination on Android 8+. New downloads then save directly
+  in that folder using the app's persisted read/write grant; existing files stay where they
+  are, the grant can be reset to the default at any time, and no storage permission is added.
 
 ## Screens
 
@@ -54,9 +58,10 @@ The bottom bar has four tabs:
 - **Browser** — a minimal in-app WebView browser (address bar, back/forward/reload,
   loading strip). Direct file links are intercepted and offered to NetFusion through a
   confirmation dialog instead of being handed to the system browser.
-- **Settings** — Interface (download notifications), Data (reset today's counters, fixed
-  downloads folder path), Routing (disabled Fusion Routing placeholder), Privacy (summary
-  and a link to the privacy policy), and About (app version and build info).
+- **Settings** — Interface (download notifications), Data (reset today's counters, downloads
+  folder with the system folder picker and a reset-to-default action), Routing (disabled
+  Fusion Routing placeholder), Privacy (summary and a link to the privacy policy), and About
+  (app version and build info).
 
 ## How two links are used without a server
 
@@ -98,7 +103,11 @@ Consequences worth knowing:
 
 - A sidecar journal records completed chunk indices and any straggler splits, saved roughly
   every three seconds, when a split is carved, and when a transfer pauses or ends, using an
-  atomic write.
+  atomic write. Its pending output URI can point at a MediaStore item or a document in a
+  chosen SAF folder; a process restart reattaches only when that document still exists at
+  the expected size.
+- Completed files stored under a chosen SAF folder open through a small read-only
+  `ContentProvider` bridge that grants the viewer read access without exposing the tree.
 - Pausing, process death, or the Android 15 foreground-service timeout leaves the task
   paused; resuming continues from the journal instead of restarting.
 - After an interrupted or network-failed transfer, NetFusion auto-resumes when a usable link
@@ -178,7 +187,8 @@ Manifest permissions:
   disabled on Android 15+.
 
 There is no storage permission: files are written through MediaStore on Android 10+ and into
-app-specific storage on Android 8–9. There is no account, analytics, or relay; the download
+app-specific storage on Android 8–9, or into the folder the user grants through Android's
+Storage Access Framework picker. There is no account, analytics, or relay; the download
 URL is sent only to the host that serves it. Auto backup is disabled
 (`android:allowBackup="false"`). Cleartext HTTP is allowed because the app accepts `http://`
 links, with the warning described above. Privacy policy:
@@ -188,12 +198,13 @@ links, with the warning described above. Privacy policy:
 
 ```
 app/                 Compose UI, navigation, foreground DownloadService, BootReceiver,
-                     AppContainer, WebView browser, submission state machine
+                     AppContainer, DocumentProxyProvider, WebView browser, submission
+                     state machine
 core/model/          DownloadTask, Chunk, LinkSnapshot, EngineState, lifecycle, pause reasons
 core/net/            LinkProvider (per-network OkHttp clients, DNS, redirect guard),
                      TrafficLedger
-core/download/       Probe, ChunkPlanner, journal, repository, RateGate, BoostController,
-                     DownloadEngine, SettingsStore
+core/download/       Probe, ChunkPlanner, journal, repository, DownloadStore, RateGate,
+                     BoostController, DownloadEngine, SettingsStore, StorageLocation
 gradle/              Gradle wrapper and its configuration
 tools/               Icon generator and Play Store screenshot helper scripts (development only)
 ```
@@ -256,16 +267,18 @@ Verified on a Pixel 7 API 34 emulator:
 
 Automated checks at v1.0.3:
 
-- 90 JUnit tests across 15 test suites (app 8, core/download 59, core/model 15, core/net 8),
+- 94 JUnit tests across 16 test suites (app 8, core/download 63, core/model 15, core/net 8),
   run for both debug and release variants. Coverage includes chunk planning and split
   candidates, `Content-Range` parsing, probe behaviour (range support, 200 fallback, gzip
   rejection, 416, header parsing), journal round-trips and split restoration, chunk merge and
   rate gates, boost control, redirect guard, ledger flush, browser request context, media
   store resume, download regression scenarios (consent, budgets, global and per-link caps,
   validators, cancellation, stale counters, interrupted-task restore), submission state
-  machine, and download lifecycle (including boot-resume candidacy).
-- Lint: 0 errors and 17 non-blocking warnings per variant (dependency-update notices,
-  icon/resource suggestions, backup rules, SDK suggestions, and a SAM-instance warning).
+  machine, download lifecycle (including boot-resume candidacy), and Settings persistence
+  and storage-folder labels.
+- Lint: 0 errors and 16 non-blocking warnings per variant (dependency-update notices,
+  icon/resource suggestions, backup rules, SDK suggestions, a SAM-instance warning, and one
+  KTX suggestion).
 - Release artifacts built and signed with the upload key; `apksigner verify` passes
   (APK Signature Scheme v2) and the AAB passes `jarsigner -verify`. Published v1.0.3 asset
   checksums match the local builds.
@@ -273,8 +286,9 @@ Automated checks at v1.0.3:
 Not yet verified on physical hardware: real dual-radio handover on carrier networks,
 OEM-specific background restrictions, MediaStore behaviour across devices, boot auto-resume
 across an actual reboot (the receiver and manifest gating are built, and restore/candidacy
-logic is unit-tested), and the Android 15 foreground-service timeout on a device (the
-handling is implemented and the code paths are covered by unit tests).
+logic is unit-tested), custom-folder downloads through the Storage Access Framework picker,
+and the Android 15 foreground-service timeout on a device (the handling is implemented and
+the code paths are covered by unit tests).
 
 ## Known limitations and roadmap
 
@@ -283,8 +297,10 @@ handling is implemented and the code paths are covered by unit tests).
   not built yet, is off by default, and would require the system VPN consent prompt. There is
   no `VpnService` or VPN permission in the manifest; downloads are fully functional without
   it.
-- **Storage location** — files always go to Downloads/NetFusion; the Settings row is
-  informational and there is no destination picker.
+- **Custom folder support depends on the provider** — a chosen folder must expose seekable
+  read/write document access for ranged chunks (local storage and SD cards do); cloud
+  document providers may not support this. New downloads use the chosen folder, while
+  existing files and active transfers keep their original destination.
 - **One active transfer** — additional downloads queue behind the current one; parallel
   downloads are not supported.
 - **Boot auto-resume is disabled on Android 15+** — Android forbids `BOOT_COMPLETED`
@@ -297,7 +313,7 @@ handling is implemented and the code paths are covered by unit tests).
   buffers add carrier usage beyond that count.
 - **Android 8–9 storage** uses the app-specific directory because the shared Downloads folder
   is not writable there without legacy storage permissions.
-- **Non-blocking build notices** — the 17 lint warnings and the R8 Kotlin-metadata warnings
+- **Non-blocking build notices** — the 16 lint warnings and the R8 Kotlin-metadata warnings
   remain; dependencies have not been broadly upgraded.
 
 ## License

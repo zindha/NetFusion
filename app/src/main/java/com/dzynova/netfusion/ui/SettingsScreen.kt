@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import com.dzynova.netfusion.BuildConfig
 import com.dzynova.netfusion.R
 import com.dzynova.netfusion.download.AppSettings
+import com.dzynova.netfusion.download.storageFolderLabel
 import java.io.File
 
 @Composable
@@ -44,10 +45,15 @@ fun SettingsScreen(
     settings: AppSettings,
     onNotifications: (Boolean) -> Unit,
     onResetTraffic: () -> Unit,
+    onChooseFolder: () -> Unit,
+    onResetFolder: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val privacyUrl = stringResource(R.string.privacy_policy_url)
+    val customFolder = remember(settings.downloadTreeUri) {
+        storageFolderLabel(settings.downloadTreeUri)
+    }
     val downloadsFolder = remember(context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             "Internal storage/Download/NetFusion"
@@ -122,20 +128,42 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.weight(1f)) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
                     Text("Downloads folder", style = MaterialTheme.typography.titleSmall)
                     Spacer(Modifier.height(3.dp))
                     MonoText(
-                        text = downloadsFolder,
+                        text = customFolder ?: downloadsFolder,
                         size = 11.5.sp,
                         letterSpacing = 0.4.sp,
                         maxLines = 2,
                     )
+                    if (customFolder != null) {
+                        Spacer(Modifier.height(4.dp))
+                        MonoText(
+                            text = "CUSTOM FOLDER",
+                            size = 10.sp,
+                            letterSpacing = 1.sp,
+                            maxLines = 1,
+                            color = colors.secondary,
+                        )
+                    }
                 }
+                MiniButton(label = "Change", onClick = onChooseFolder)
+            }
+            if (customFolder != null) {
+                MiniButton(label = "Use default folder", onClick = onResetFolder)
+                Spacer(Modifier.height(8.dp))
             }
             Text(
-                "Files land in the device Downloads folder under NetFusion, so any file " +
-                    "manager can reach them. NetFusion never asks for storage permission.",
+                if (customFolder != null) {
+                    "New downloads are saved directly in the folder you chose. Existing files " +
+                        "stay where they are. Android grants access through its folder picker, " +
+                        "so NetFusion still needs no storage permission."
+                } else {
+                    "Files land in the device Downloads folder under NetFusion, so any file " +
+                        "manager can reach them. Choose Change to save new downloads in another " +
+                        "folder. NetFusion never asks for storage permission."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )

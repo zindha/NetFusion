@@ -172,6 +172,18 @@ class DownloadRegressionTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun `settings store persists and clears the chosen download folder`() {
+        val root = kotlin.io.path.createTempDirectory("settings-folder-test").toFile()
+        try {
+            val context = testContext(root)
+            val tree = "content://com.android.externalstorage.documents/tree/primary%3ADownload%2FNetFusion"
+            SettingsStore(context).setDownloadTreeUri(tree)
+            assertEquals(tree, SettingsStore(context).settings.value.downloadTreeUri)
+            SettingsStore(context).setDownloadTreeUri("   ")
+            assertNull(SettingsStore(context).settings.value.downloadTreeUri)
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun `global cap throttles a single stream`() = runBlocking {
         withEngine(Transport.WIFI) { engine, repo, _, settings, server, _ ->
             settings.setGlobalCap(8L * 1024)

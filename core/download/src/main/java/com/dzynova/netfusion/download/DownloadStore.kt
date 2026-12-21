@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import com.dzynova.netfusion.model.FileCategory
@@ -26,8 +27,14 @@ import java.nio.channels.FileChannel
  * is not writable without legacy permissions, so files stay in the app-specific directory.
  *
  * Journals and `.part` scratch files always live in private storage; only the output moves.
+ *
+ * When the user picks a folder through the system document picker, new files are created
+ * directly in that tree (SAF) on every supported Android version instead of MediaStore.
  */
-class DownloadStore(private val context: Context) {
+class DownloadStore(
+    private val context: Context,
+    private val treeUriProvider: () -> String? = { null },
+) {
 
     /** Private home for journals and legacy part files. */
     val dir: File = run {
@@ -49,19 +56,31 @@ class DownloadStore(private val context: Context) {
         totalBytes: Long,
         existingUri: String? = null,
     ): OutputTarget {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val resolver = context.contentResolver
-            if (existingUri != null) {
-                val uri = Uri.parse(existingUri)
-                val size = querySize(resolver, uri)
-                if (size != null && size == totalBytes) {
-                    return MediaStoreOutput(resolver, uri, fileName, contentType, resumed = true)
-                }
-                // The item is gone or the wrong size; it can never be resumed.
-                runCatching { resolver.delete(uri, null) }
+        val resolver = context.contentResolver
+        if (existingUri != null && existingUri.startsWith("content:")) {
+            val uri = Uri.parse(existingUri)
+            val size = outputSize(resolver, uri)
+            if (size != null && size == totalBytes) {
+                return contentOutput(resolver, uri, fileName, contentType, resumed = true)
             }
-            // Other tasks may have the same display name. Delete only this task's URI.
-            partFile(id).delete()
+            // The item is gone or the wrong size; it can never be resumed.
+            runCatching { resolver.delete(uri, null) }
+        }
+
+        // Other tasks may have the same display name. Delete only this task's URI above.
+        partFile(id).delete()
+
+        treeUriProvider()?.takeIf { it.isNotBlank() }?.let { treeUri ->
+            return TreeDocumentOutput.create(
+                resolver = resolver,
+                treeUri = Uri.parse(treeUri),
+                fileName = fileName,
+                contentType = contentType,
+                totalBytes = totalBytes,
+            )
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             return MediaStoreOutput.create(resolver, fileName, contentType, totalBytes)
         }
         val part = partFile(id)
@@ -70,15 +89,33 @@ class DownloadStore(private val context: Context) {
         return FileOutput(dir, part, resumed, fileName, contentType)
     }
 
-    fun deleteTaskFiles(id: String, localPath: String?) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val resolver = context.contentResolver
-            val uris = buildList {
-                localPath?.takeIf { it.startsWith("content:") }?.let { add(it) }
-                JournalStore(dir).load(id)?.outputUri?.takeIf { it.startsWith("content:") }?.let { add(it) }
-            }.distinct()
-            uris.forEach { uri -> runCatching { resolver.delete(Uri.parse(uri), null) } }
+    private fun contentOutput(
+        resolver: ContentResolver,
+        uri: Uri,
+        fileName: String,
+        contentType: String?,
+        resumed: Boolean,
+    ): OutputTarget =
+        if (uri.authority == MEDIA_STORE_AUTHORITY) {
+            MediaStoreOutput(resolver, uri, fileName, contentType, resumed)
+        } else {
+            TreeDocumentOutput(resolver, uri, fileName, contentType, resumed)
         }
+
+    private fun outputSize(resolver: ContentResolver, uri: Uri): Long? =
+        if (uri.authority == MEDIA_STORE_AUTHORITY) {
+            querySize(resolver, uri)
+        } else {
+            documentSize(resolver, uri)
+        }
+
+    fun deleteTaskFiles(id: String, localPath: String?) {
+        val resolver = context.contentResolver
+        val uris = buildList {
+            localPath?.takeIf { it.startsWith("content:") }?.let { add(it) }
+            JournalStore(dir).load(id)?.outputUri?.takeIf { it.startsWith("content:") }?.let { add(it) }
+        }.distinct()
+        uris.forEach { uri -> runCatching { resolver.delete(Uri.parse(uri), null) } }
         partFile(id).delete()
         JournalStore(dir).delete(id)
         if (localPath != null && !localPath.startsWith("content:")) {
@@ -152,6 +189,81 @@ class DownloadStore(private val context: Context) {
                 val candidate = File(file.parentFile, "$name ($index)$extension")
                 if (!candidate.exists()) return candidate
                 index++
+            }
+        }
+    }
+
+    /**
+     * Document created inside the user-chosen SAF tree. The provider owns naming collisions
+     * and visibility; there is no pending flag to publish, so completion just keeps the URI.
+     */
+    private class TreeDocumentOutput(
+        private val resolver: ContentResolver,
+        private val uri: Uri,
+        private val fileName: String,
+        private val contentType: String?,
+        override val resumed: Boolean,
+    ) : OutputTarget {
+
+        private var openPfd: ParcelFileDescriptor? = null
+
+        override fun length(): Long = documentSize(resolver, uri) ?: 0L
+
+        override fun positionedChannel(totalBytes: Long): FileChannel {
+            val pfd = resolver.openFileDescriptor(uri, "rw")
+                ?: throw IOException("Could not open the file in the chosen folder.")
+            openPfd = pfd
+            return FileOutputStream(pfd.fileDescriptor).channel
+        }
+
+        override fun close() {
+            openPfd?.let { pfd -> runCatching { pfd.close() } }
+            openPfd = null
+        }
+
+        override fun outputStream(): OutputStream =
+            resolver.openOutputStream(uri, "wt")
+                ?: resolver.openOutputStream(uri, "w")
+                ?: throw IOException("Could not open the file in the chosen folder.")
+
+        override fun publish(): String = uri.toString()
+
+        override fun delete() {
+            runCatching { resolver.delete(uri, null) }
+        }
+
+        override fun uriString(): String = uri.toString()
+
+        companion object {
+            fun create(
+                resolver: ContentResolver,
+                treeUri: Uri,
+                fileName: String,
+                contentType: String?,
+                totalBytes: Long,
+            ): TreeDocumentOutput {
+                val created = try {
+                    val parent = DocumentsContract.buildDocumentUriUsingTree(
+                        treeUri,
+                        DocumentsContract.getTreeDocumentId(treeUri),
+                    )
+                    DocumentsContract.createDocument(
+                        resolver,
+                        parent,
+                        mimeFor(fileName, contentType),
+                        safeName(fileName),
+                    )
+                } catch (failure: Exception) {
+                    throw IOException("Could not create the file in the chosen folder.", failure)
+                } ?: throw IOException("Could not create the file in the chosen folder.")
+
+                try {
+                    extendToSize(resolver, created, totalBytes, "Could not create the file in the chosen folder.")
+                    return TreeDocumentOutput(resolver, created, fileName, contentType, resumed = false)
+                } catch (failure: Throwable) {
+                    runCatching { resolver.delete(created, null) }
+                    throw failure
+                }
             }
         }
     }
@@ -245,6 +357,26 @@ class DownloadStore(private val context: Context) {
                 }
             }
         }
+    }
+}
+
+private const val MEDIA_STORE_AUTHORITY = "media"
+
+private fun documentSize(resolver: ContentResolver, uri: Uri): Long? =
+    runCatching {
+        resolver.openFileDescriptor(uri, "r")?.use { pfd -> pfd.statSize }
+    }.getOrNull()?.takeIf { it >= 0L }
+
+private fun extendToSize(
+    resolver: ContentResolver,
+    uri: Uri,
+    totalBytes: Long,
+    errorMessage: String,
+) {
+    if (totalBytes <= 0L) return
+    val pfd = resolver.openFileDescriptor(uri, "rw") ?: throw IOException(errorMessage)
+    ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { output ->
+        output.channel.write(ByteBuffer.wrap(byteArrayOf(0)), totalBytes - 1)
     }
 }
 

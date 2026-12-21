@@ -31,7 +31,7 @@ data class DownloadJournal(
     var totalBytes: Long = 0L,
     var chunkSize: Long = 0L,
     var completed: MutableList<Int> = mutableListOf(),
-    /** Pending MediaStore item (API 29+) that holds the partially written file. */
+    /** Pending content URI (MediaStore item or chosen-folder document) holding partial output. */
     var outputUri: String? = null,
     /**
      * Tail chunks carved off in-flight chunks by straggler splits. The base plan is

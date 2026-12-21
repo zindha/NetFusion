@@ -1,6 +1,7 @@
 package com.dzynova.netfusion.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -90,6 +91,19 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
+    val folderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            vm.setDownloadTreeUri(uri.toString())
+        }
+    }
 
     fun ensureNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -176,6 +190,8 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
                     settings = settings,
                     onNotifications = vm::setNotifications,
                     onResetTraffic = vm::resetTraffic,
+                    onChooseFolder = { folderPicker.launch(null) },
+                    onResetFolder = { vm.setDownloadTreeUri(null) },
                 )
             }
         }
