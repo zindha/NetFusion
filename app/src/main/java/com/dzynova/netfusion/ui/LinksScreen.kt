@@ -43,6 +43,7 @@ fun LinksScreen(
     onCellularMode: (Boolean) -> Unit,
     onWifiCap: (Long?) -> Unit,
     onCellularCap: (Long?) -> Unit,
+    onGlobalCap: (Long?) -> Unit,
     onBudget: (Long?) -> Unit,
     onResetTraffic: () -> Unit,
 ) {
@@ -101,6 +102,7 @@ fun LinksScreen(
                 settings = settings,
                 onWifiCap = onWifiCap,
                 onCellularCap = onCellularCap,
+                onGlobalCap = onGlobalCap,
                 onBudget = onBudget,
                 onResetTraffic = onResetTraffic,
             )
@@ -201,6 +203,7 @@ private fun TuneSection(
     settings: AppSettings,
     onWifiCap: (Long?) -> Unit,
     onCellularCap: (Long?) -> Unit,
+    onGlobalCap: (Long?) -> Unit,
     onBudget: (Long?) -> Unit,
     onResetTraffic: () -> Unit,
 ) {
@@ -226,6 +229,15 @@ private fun TuneSection(
                 valueText = { if (it < 0.5f) "UNLIMITED" else "${it.toInt()} MB/S" },
                 onCommit = { onCellularCap(if (it < 0.5f) null else (it * 1024.0 * 1024.0).toLong()) },
                 enabled = settings.cellularEnabled,
+            )
+            Spacer(Modifier.height(16.dp))
+            LineSlider(
+                label = "Global speed cap",
+                value = mbValue(settings.globalCapBytesPerSecond),
+                valueRange = 0f..MAX_CAP_MB,
+                steps = CAP_STEPS,
+                valueText = { if (it < 0.5f) "UNLIMITED" else "${it.toInt()} MB/S" },
+                onCommit = { onGlobalCap(if (it < 0.5f) null else (it * 1024.0 * 1024.0).toLong()) },
             )
             Spacer(Modifier.height(16.dp))
             LineSlider(

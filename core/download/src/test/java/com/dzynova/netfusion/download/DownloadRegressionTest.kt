@@ -137,6 +137,51 @@ class DownloadRegressionTest {
         assertNull(withTimeoutOrNull(200) { RateGate(1024).acquire(65536); true })
     }
 
+    @Test fun `settings store persists and clears the global speed cap`() {
+        val root = kotlin.io.path.createTempDirectory("settings-test").toFile()
+        try {
+            val context = testContext(root)
+            SettingsStore(context).setGlobalCap(2L * 1024 * 1024)
+            assertEquals(2L * 1024 * 1024, SettingsStore(context).settings.value.globalCapBytesPerSecond)
+            SettingsStore(context).setGlobalCap(null)
+            assertNull(SettingsStore(context).settings.value.globalCapBytesPerSecond)
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun `global cap throttles a single stream`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, repo, _, settings, server, _ ->
+            settings.setGlobalCap(8L * 1024)
+            server.enqueue(MockResponse().setBody("X".repeat(16 * 1024)))
+            val task = DownloadTask(id = "global-cap", url = server.url("/file").toString(),
+                fileName = "global-cap.bin", totalBytes = 16L * 1024, supportsRanges = false)
+            repo.add(task)
+            val started = System.nanoTime()
+            invokeSuspend(engine, "runSingleStream", task)
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertEquals(DownloadStatus.COMPLETED, repo.find(task.id)?.status)
+            assertTrue("Global cap should throttle the read loop, took ${elapsedMs}ms", elapsedMs >= 700)
+        }
+    }
+
+    @Test fun `global cap throttles a ranged chunk`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, _, _, _, server, root ->
+            server.enqueue(MockResponse().setResponseCode(206)
+                .setHeader("Content-Range", "bytes 0-16383/16384").setBody("X".repeat(16384)))
+            val task = DownloadTask(id = "global-cap-range", url = server.url("/file").toString(),
+                totalBytes = 16384)
+            val file = File(root, "chunk")
+            RandomAccessFile(file, "rw").channel.use { channel ->
+                val started = System.nanoTime()
+                invokeSuspend(engine, "fetchChunk", task, link(Transport.WIFI, serverClient), Chunk(0, 0, 16383),
+                    channel, AtomicLong(), ConcurrentHashMap<String, AtomicLong>(), emptyMap<String, RateGate>(),
+                    RateGate(8192), ConcurrentHashMap<Int, Long>(), emptyMap<Int, Long>())
+                val elapsedMs = (System.nanoTime() - started) / 1_000_000
+                assertTrue("Global cap should throttle ranged reads, took ${elapsedMs}ms", elapsedMs >= 700)
+            }
+            assertEquals(16384L, file.length())
+        }
+    }
+
     @Test fun `single stream stops at budget and removes incomplete output`() = runBlocking {
         withEngine(Transport.CELLULAR) { engine, repo, ledger, settings, server, root ->
             settings.setCellularAssist(true)

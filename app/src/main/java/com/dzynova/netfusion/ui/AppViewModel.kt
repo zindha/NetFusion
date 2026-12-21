@@ -103,6 +103,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setCellularBudget(bytes: Long?) = container.settings.setCellularDailyBudget(bytes)
 
+    fun setGlobalCap(bytesPerSecond: Long?) = container.settings.setGlobalCap(bytesPerSecond)
+
     fun setNotifications(enabled: Boolean) = container.settings.setNotifications(enabled)
 
     fun resetTraffic() = container.ledger.resetToday()

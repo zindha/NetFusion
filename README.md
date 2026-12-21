@@ -49,7 +49,7 @@ The bottom bar has four tabs:
   Queued, Probing, Downloading, Paused, Done, Failed, and Canceled.
 - **Links** — Wi-Fi and cellular status and switches, the mobile-data consent flow,
   "Use this link" and "Cellular joins: BOOST / ALWAYS" controls, the Tune panel with
-  per-link speed caps and the daily cellular budget, usage today per link, a short
+  per-link and global speed caps and the daily cellular budget, usage today per link, a short
   "How fusion works" explainer, and the reset-counters action.
 - **Browser** — a minimal in-app WebView browser (address bar, back/forward/reload,
   loading strip). Direct file links are intercepted and offered to NetFusion through a
@@ -136,14 +136,12 @@ Consequences worth knowing:
 - **Cellular consent** — fusion is off by default and needs an explicit confirmation dialog
   that states it uses the data plan, keeps cellular alive under Wi-Fi, applies only to
   downloads started in NetFusion, and can be limited or turned off at any time.
-- **Per-link speed caps** — Wi-Fi and mobile-data sliders, 0–50 MB/s (`UNLIMITED` at zero),
-  enforced by token buckets inside the read loop.
+- **Speed caps** — Wi-Fi, mobile-data, and global sliders, 0–50 MB/s (`UNLIMITED` at zero),
+  enforced by token buckets inside the read loop. The global cap is one shared bucket across
+  all links, in both ranged and single-stream downloads.
 - **Daily cellular budget** — 0–20 GB (`NO LIMIT` at zero). Once reached, the cellular link
   is dropped from allocation and its in-flight reads stop; remaining work moves to other
   links.
-- **Global speed cap** — `AppSettings.globalCapBytesPerSecond` and its engine-side `RateGate`
-  are implemented for both ranged and single-stream downloads, but there is no UI control for
-  it yet (see Known limitations).
 - **Daily counters** — traffic is tracked per link and persisted daily; counters can be reset
   from Links or Settings.
 
@@ -250,13 +248,14 @@ Verified on a Pixel 7 API 34 emulator:
 
 Automated checks at v1.0.3:
 
-- 84 JUnit tests across 15 test suites (app 8, core/download 55, core/model 13, core/net 8),
+- 87 JUnit tests across 15 test suites (app 8, core/download 58, core/model 13, core/net 8),
   run for both debug and release variants. Coverage includes chunk planning and split
   candidates, `Content-Range` parsing, probe behaviour (range support, 200 fallback, gzip
   rejection, 416, header parsing), journal round-trips and split restoration, chunk merge and
   rate gates, boost control, redirect guard, ledger flush, browser request context, media
-  store resume, download regression scenarios (consent, budgets, validators, cancellation,
-  stale counters), submission state machine, and download lifecycle.
+  store resume, download regression scenarios (consent, budgets, global and per-link caps,
+  validators, cancellation, stale counters), submission state machine, and download
+  lifecycle.
 - Lint: 0 errors and 17 non-blocking warnings per variant (dependency-update notices,
   icon/resource suggestions, backup rules, SDK suggestions, and a SAM-instance warning).
 - Release artifacts built and signed with the upload key; `apksigner verify` passes
@@ -275,8 +274,6 @@ covered by unit tests).
   not built yet, is off by default, and would require the system VPN consent prompt. There is
   no `VpnService` or VPN permission in the manifest; downloads are fully functional without
   it.
-- **Global speed cap UI** — the setting and engine enforcement exist, but no control is
-  exposed in the app yet.
 - **Storage location** — files always go to Downloads/NetFusion; the Settings row is
   informational and there is no destination picker.
 - **One active transfer** — additional downloads queue behind the current one; parallel

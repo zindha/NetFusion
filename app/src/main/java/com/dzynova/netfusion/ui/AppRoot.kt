@@ -162,6 +162,7 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
                     onCellularMode = vm::setCellularBoostOnly,
                     onWifiCap = vm::setWifiCap,
                     onCellularCap = vm::setCellularCap,
+                    onGlobalCap = vm::setGlobalCap,
                     onBudget = vm::setCellularBudget,
                     onResetTraffic = vm::resetTraffic,
                 )
