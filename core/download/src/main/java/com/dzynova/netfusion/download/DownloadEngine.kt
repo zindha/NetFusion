@@ -1,6 +1,7 @@
 package com.dzynova.netfusion.download
 
 import android.content.Context
+import com.dzynova.netfusion.model.ActiveTransfer
 import com.dzynova.netfusion.model.Chunk
 import com.dzynova.netfusion.model.DownloadLifecycle
 import com.dzynova.netfusion.model.DownloadStatus
@@ -46,6 +47,7 @@ import java.nio.channels.FileChannel
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -56,9 +58,11 @@ import kotlin.math.round
 /**
  * The fusion downloader.
  *
- * One task at a time, chunked over every link the user allows. Work is pulled from a shared
- * queue by per-link workers, so a fast link naturally takes more chunks. Chunk failures are
- * retried, a link that fails three times is dropped, and the journal makes a kill resumable.
+ * Up to [MAX_PARALLEL_DOWNLOADS] tasks run at once, chunked over every link the user
+ * allows. Work is pulled from a shared queue by per-link workers, so a fast link naturally
+ * takes more chunks. Chunk failures are retried, a link that fails three times is dropped,
+ * and the journal makes a kill resumable. Speed caps and byte budgets are shared across all
+ * active tasks.
  */
 class DownloadEngine(
     context: Context,
@@ -76,19 +80,35 @@ class DownloadEngine(
     val state: StateFlow<EngineState> = _state.asStateFlow()
 
     private val queue = Channel<String>(Channel.UNLIMITED)
+    private val wake = Channel<Unit>(Channel.CONFLATED)
     private val queuedIds = ConcurrentHashMap.newKeySet<String>()
     private val linkRate = ConcurrentHashMap<String, Long>()
     private val requestContexts = ConcurrentHashMap<String, DownloadRequestContext>()
 
+    private val stateLock = Any()
+    private val activeRuns = LinkedHashMap<String, ActiveRun>()
+    private val runSequence = AtomicLong(0L)
+
+    private val gatesLock = Any()
+    private var globalGate: Pair<Long, RateGate>? = null
+    private val linkGates = HashMap<String, Pair<Long, RateGate>>()
+
     private var loopJob: Job? = null
-    private var currentJob: Job? = null
 
-    @Volatile
-    private var control: Control? = null
+    private enum class Control { PAUSE, CANCEL }
 
-    /** Reason attached to the pause currently unwinding in [handleCancellation]. */
-    @Volatile
-    private var pendingPauseReason: String? = null
+    private class ActiveRun(
+        val taskId: String,
+        val fileName: String,
+        val order: Long,
+    ) {
+        @Volatile var job: Job? = null
+        @Volatile var control: Control? = null
+        @Volatile var pauseReason: String? = null
+        @Volatile var bytesPerSecond: Long = 0L
+        @Volatile var linkRates: List<LinkRate> = emptyList()
+        val settled = AtomicBoolean(false)
+    }
 
     /**
      * Set when Android withdrew the foreground allowance ([pauseAllForSystem]). The worker
@@ -97,8 +117,6 @@ class DownloadEngine(
      */
     @Volatile
     private var systemHaltReason: String? = null
-
-    private enum class Control { PAUSE, CANCEL }
 
     /**
      * Apply a lifecycle [action] to a task through the repository. The next status is
@@ -124,52 +142,125 @@ class DownloadEngine(
         if (loopJob?.isActive == true) return
         watchConnectivity()
         loopJob = scope.launch {
-            for (id in queue) {
-                val task = repo.find(id)
-                if (task == null) {
-                    queuedIds.remove(id)
-                    continue
-                }
-                // Whatever sat in the channel copied its id at enqueue time; a task the user
-                // paused (or the system paused) since then must not be picked up.
-                if (!DownloadLifecycle.isPending(task.status)) {
-                    queuedIds.remove(id)
-                    continue
-                }
-
+            while (isActive) {
                 val halt = systemHaltReason
                 if (halt != null) {
-                    queuedIds.remove(id)
-                    transition(id, DownloadLifecycle.Action.PAUSE, halt)
-                    _state.update { it.copy(queuedCount = queuedIds.size) }
-                    continue
-                }
-
-                control = null
-                val job = launch {
-                    try {
-                        runTask(task)
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (t: Throwable) {
-                        markFailed(task.id, t)
+                    while (true) {
+                        val id = queue.tryReceive().getOrNull() ?: break
+                        queuedIds.remove(id)
+                        transition(id, DownloadLifecycle.Action.PAUSE, halt)
+                    }
+                    publishState()
+                } else {
+                    while (activeCount() < MAX_PARALLEL_DOWNLOADS) {
+                        val id = queue.tryReceive().getOrNull() ?: break
+                        if (!dispatchQueued(id)) break
                     }
                 }
-                currentJob = job
-                job.join()
-                currentJob = null
-                control = null
-                queuedIds.remove(id)
-                _state.update {
-                    it.copy(
-                        activeTaskId = null,
-                        activeFileName = null,
-                        bytesPerSecond = 0L,
-                        linkRates = emptyList(),
-                        queuedCount = queuedIds.size,
-                    )
+                wake.receive()
+            }
+        }
+    }
+
+    private fun activeCount(): Int = synchronized(stateLock) { activeRuns.size }
+
+    private fun activeRunFor(taskId: String): ActiveRun? =
+        synchronized(stateLock) { activeRuns[taskId] }
+
+    /**
+     * Starts a queued task in a free slot. Stale channel entries (paused, canceled, or a
+     * duplicate from a pause/resume race) are discarded here before any socket opens.
+     * Returns false when the id was re-queued to wait for an earlier run to finish.
+     */
+    private suspend fun dispatchQueued(id: String): Boolean {
+        val halt = systemHaltReason
+        if (halt != null) {
+            queuedIds.remove(id)
+            transition(id, DownloadLifecycle.Action.PAUSE, halt)
+            publishState()
+            return true
+        }
+        val task = repo.tasks.value.firstOrNull { it.id == id } ?: run {
+            queuedIds.remove(id)
+            return true
+        }
+        if (task.status != DownloadStatus.QUEUED) {
+            queuedIds.remove(id)
+            return true
+        }
+        if (activeCount() >= MAX_PARALLEL_DOWNLOADS || activeRunFor(id) != null) {
+            // Keep the id queued; finishRun sends a wake when the slot/old run clears.
+            queue.trySend(id)
+            return false
+        }
+        queuedIds.remove(id)
+        val run = ActiveRun(
+            taskId = id,
+            fileName = task.fileName,
+            order = runSequence.incrementAndGet(),
+        )
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                executeRun(run, task)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                markFailed(task.id, t)
+            } finally {
+                finishRun(run)
+            }
+        }
+        run.job = job
+        job.invokeOnCompletion { finishRun(run) }
+        synchronized(stateLock) { activeRuns[id] = run }
+        publishState()
+        synchronized(stateLock) { job.start() }
+        return true
+    }
+
+    private fun finishRun(run: ActiveRun) {
+        val removed = synchronized(stateLock) { activeRuns.remove(run.taskId, run) }
+        if (!removed) return
+        if (run.control != null && !run.settled.get()) {
+            // Cancelled before its body started: still settle the pause/cancel intent.
+            scope.launch { settleControl(run) }
+        }
+        publishState()
+        wake.trySend(Unit)
+    }
+
+    private fun publishState() {
+        synchronized(stateLock) {
+            val runs = activeRuns.values.sortedBy { it.order }
+            val transfers = runs.map { run ->
+                ActiveTransfer(
+                    taskId = run.taskId,
+                    fileName = run.fileName,
+                    bytesPerSecond = run.bytesPerSecond,
+                    linkRates = run.linkRates,
+                )
+            }
+            val aggregated = LinkedHashMap<String, LongArray>()
+            transfers.forEach { transfer ->
+                transfer.linkRates.forEach { rate ->
+                    val entry = aggregated.getOrPut(rate.linkId) { LongArray(2) }
+                    entry[0] += rate.bytesPerSecond
+                    entry[1] += rate.bytesTransferred
                 }
             }
+            val linkRates = aggregated.map { (id, values) ->
+                LinkRate(linkId = id, bytesPerSecond = values[0], bytesTransferred = values[1])
+            }
+            linkRates.forEach { linkRate[it.linkId] = it.bytesPerSecond }
+            val first = transfers.firstOrNull()
+            _state.value = EngineState(
+                activeTaskId = first?.taskId,
+                activeFileName = first?.fileName,
+                bytesPerSecond = transfers.sumOf { it.bytesPerSecond },
+                linkRates = linkRates,
+                queuedCount = queuedIds.size,
+                activeTransfers = transfers,
+            )
         }
     }
 
@@ -268,9 +359,14 @@ class DownloadEngine(
     }
 
     fun enqueue(id: String) {
-        if (!queuedIds.add(id)) return
+        val added = synchronized(stateLock) {
+            val existing = activeRuns[id]
+            if (existing != null && existing.control == null) false else queuedIds.add(id)
+        }
+        if (!added) return
         queue.trySend(id)
-        _state.update { it.copy(queuedCount = queuedIds.size) }
+        wake.trySend(Unit)
+        publishState()
     }
 
     fun pause(id: String) = pauseWith(id, reason = null)
@@ -283,25 +379,26 @@ class DownloadEngine(
     fun pauseForSystem(id: String, reason: String) = pauseWith(id, reason)
 
     /**
-     * Android withdrew the foreground allowance. Everything stops, not just the running
-     * transfer: queued ids are pulled out of the channel and marked PAUSED with [reason],
-     * and the worker loop refuses further work until [resume], because a resume is the
-     * user's signal that NetFusion may ask for a foreground service again.
+     * Android withdrew the foreground allowance. Everything stops, not just running
+     * transfers: queued ids are pulled out of the channel and marked PAUSED with [reason],
+     * every active transfer is cancelled and journaled, and the worker loop refuses further
+     * work until [resume], because a resume is the user's signal that NetFusion may ask for
+     * a foreground service again.
      */
     fun pauseAllForSystem(reason: String) {
         systemHaltReason = reason
+        val pending = queuedIds.toList()
+        queuedIds.clear()
         while (queue.tryReceive().isSuccess) {
             // Drained: the ids are marked below instead of being run.
         }
-        val pending = queuedIds.toList()
-        queuedIds.clear()
-        if (pending.isNotEmpty()) {
-            scope.launch {
-                pending.forEach { id -> transition(id, DownloadLifecycle.Action.PAUSE, reason) }
-                _state.update { it.copy(queuedCount = queuedIds.size) }
-            }
+        val active = synchronized(stateLock) { activeRuns.values.toList() }
+        scope.launch {
+            pending.forEach { id -> transition(id, DownloadLifecycle.Action.PAUSE, reason) }
+            publishState()
         }
-        _state.value.activeTaskId?.let { id -> pauseWith(id, reason) }
+        active.forEach { run -> requestPause(run, reason) }
+        publishState()
     }
 
     /** User-initiated resume; clears a system halt so the service start may be attempted again. */
@@ -310,30 +407,38 @@ class DownloadEngine(
         retry(id)
     }
 
+    private fun requestPause(run: ActiveRun, reason: String?) {
+        run.pauseReason = reason
+        run.control = Control.PAUSE
+        run.job?.cancel()
+    }
+
     private fun pauseWith(id: String, reason: String?) {
-        pendingPauseReason = reason
-        if (_state.value.activeTaskId == id) {
-            control = Control.PAUSE
-            currentJob?.cancel()
+        val active = activeRunFor(id)
+        if (active != null) {
+            requestPause(active, reason)
         } else {
             queuedIds.remove(id)
             scope.launch {
                 transition(id, DownloadLifecycle.Action.PAUSE, reason)
+                publishState()
             }
         }
     }
 
     fun cancel(id: String) {
         requestContexts.remove(id)
-        queuedIds.remove(id)
-        if (_state.value.activeTaskId == id) {
-            control = Control.CANCEL
-            currentJob?.cancel()
+        val active = activeRunFor(id)
+        if (active != null) {
+            active.control = Control.CANCEL
+            active.job?.cancel()
         } else {
+            queuedIds.remove(id)
             scope.launch {
                 val path = repo.find(id)?.localPath
                 store.deleteTaskFiles(id, path)
                 repo.remove(id)
+                publishState()
             }
         }
     }
@@ -353,21 +458,27 @@ class DownloadEngine(
             val path = repo.find(id)?.localPath
             store.deleteTaskFiles(id, path)
             repo.remove(id)
+            publishState()
         }
     }
 
     fun shutdown() {
         loopJob?.cancel()
-        currentJob?.cancel()
+        val active = synchronized(stateLock) { activeRuns.values.toList() }
+        active.forEach { it.job?.cancel() }
         linkProvider.stop()
     }
 
     // ------------------------------------------------------------------------------------
 
+    private fun liveRunFor(task: DownloadTask): ActiveRun =
+        activeRunFor(task.id) ?: ActiveRun(task.id, task.fileName, runSequence.incrementAndGet())
+
     private suspend fun runTask(task: DownloadTask) {
-        _state.update {
-            it.copy(activeTaskId = task.id, activeFileName = task.fileName, queuedCount = queuedIds.size)
-        }
+        executeRun(liveRunFor(task), task)
+    }
+
+    private suspend fun executeRun(run: ActiveRun, task: DownloadTask) {
         var journal: DownloadJournal? = null
         try {
             // A halt can land between the loop's check and this launch; refuse here too so
@@ -377,6 +488,7 @@ class DownloadEngine(
                 return
             }
             var current = repo.find(task.id) ?: return
+            if (!DownloadLifecycle.isPending(current.status)) return
             if (current.status == DownloadStatus.COMPLETED) return
 
             val linksNow = usableLinks()
@@ -448,15 +560,8 @@ class DownloadEngine(
             } else {
                 journal?.let { journalStore.save(task.id, it) }
             }
-            _state.update {
-                it.copy(
-                    activeTaskId = null,
-                    activeFileName = null,
-                    bytesPerSecond = 0L,
-                    linkRates = emptyList(),
-                    queuedCount = queuedIds.size,
-                )
-            }
+            run.bytesPerSecond = 0L
+            run.linkRates = emptyList()
         }
     }
 
@@ -507,7 +612,8 @@ class DownloadEngine(
         journal: DownloadJournal,
         output: DownloadStore.OutputTarget,
     ) {
-        linkBytes.clear()
+        val run = liveRunFor(task)
+        val linkBytes = ConcurrentHashMap<String, AtomicLong>()
         // The base plan is deterministic; tails extend it with the chunks carved
         // off in-flight work by straggler splits in earlier attempts.
         val allChunks = restoreChunkPlan(task.totalBytes, task.chunkSize, journal.tails)
@@ -525,7 +631,7 @@ class DownloadEngine(
             output.positionedChannel(task.totalBytes).use { channel ->
                 coroutineScope {
                     val ticker = launch {
-                        progressTicker(task, journal, completed,
+                        progressTicker(run, task, journal, completed,
                             ChunkPlanner.plan(task.totalBytes, task.chunkSize).size, bytesWritten, linkBytes)
                     }
                     try {
@@ -563,9 +669,8 @@ class DownloadEngine(
         finalizeTask(task, output, expectedChunks)
     }
 
-    private val linkBytes = ConcurrentHashMap<String, AtomicLong>()
-
     private suspend fun progressTicker(
+        run: ActiveRun,
         task: DownloadTask,
         journal: DownloadJournal,
         completed: MutableSet<Int>,
@@ -590,16 +695,9 @@ class DownloadEngine(
                 LinkRate(linkId = id, bytesPerSecond = rate, bytesTransferred = current)
             }
             previous = rates.associate { it.linkId to it.bytesTransferred }.toMutableMap()
-            rates.forEach { linkRate[it.linkId] = it.bytesPerSecond }
-
-            _state.update {
-                it.copy(
-                    activeTaskId = task.id,
-                    activeFileName = task.fileName,
-                    bytesPerSecond = rates.sumOf { rate -> rate.bytesPerSecond },
-                    linkRates = rates,
-                )
-            }
+            run.bytesPerSecond = rates.sumOf { rate -> rate.bytesPerSecond }
+            run.linkRates = rates
+            publishState()
             ledger.flush()
 
             val done = bytesWritten.get()
@@ -634,13 +732,8 @@ class DownloadEngine(
         if (remaining.isEmpty()) return@coroutineScope
 
         val settingsNow = settings.settings.value
-        val globalGate = settingsNow.globalCapBytesPerSecond
-            ?.takeIf { it > 0L }
-            ?.let(::RateGate)
-        val gates = ConcurrentHashMap<String, RateGate>()
-        listOf(LinkIds.WIFI, LinkIds.CELLULAR).forEach { id ->
-            settingsNow.capFor(id)?.takeIf { it > 0L }?.let { gates[id] = RateGate(it) }
-        }
+        val globalGate = sharedGlobalGate(settingsNow)
+        val gates = sharedLinkGates(settingsNow)
 
         val work = Channel<Chunk>(Channel.UNLIMITED)
         remaining.forEach { work.trySend(it) }
@@ -936,6 +1029,7 @@ class DownloadEngine(
     }
 
     private suspend fun runSingleStream(task: DownloadTask) {
+        val run = liveRunFor(task)
         // Single-stream has no bonding, so prefer the unmetered link when the boost
         // mode would otherwise leave cellular idle until Wi-Fi slows down.
         val candidates = usableLinks()
@@ -953,8 +1047,10 @@ class DownloadEngine(
         var published = false
         try {
             val settingsNow = settings.settings.value
-            val globalGate = settingsNow.globalCapBytesPerSecond?.takeIf { it > 0L }?.let(::RateGate)
-            val linkGate = settingsNow.capFor(link.id)?.takeIf { it > 0L }?.let(::RateGate)
+            val globalGate = sharedGlobalGate(settingsNow)
+            val linkGate = settingsNow.capFor(link.id)?.takeIf { it > 0L }?.let { cap ->
+                sharedLinkGate(link.id, cap)
+            }
             val startedAt = System.currentTimeMillis()
             val bytes = AtomicLong(0L)
             // A streaming response can supply the size omitted by the probe.
@@ -1001,15 +1097,9 @@ class DownloadEngine(
                                 lastPersist = now
                                 val elapsed = ((now - startedAt) / 1000.0).coerceAtLeast(0.001)
                                 val rate = (done / elapsed).toLong()
-                                linkRate[link.id] = rate
-                                _state.update {
-                                    it.copy(
-                                        activeTaskId = task.id,
-                                        activeFileName = task.fileName,
-                                        bytesPerSecond = rate,
-                                        linkRates = listOf(LinkRate(link.id, rate, done)),
-                                    )
-                                }
+                                run.bytesPerSecond = rate
+                                run.linkRates = listOf(LinkRate(link.id, rate, done))
+                                publishState()
                                 ledger.flush()
                                 repo.update(task.id) {
                                     it.copy(
@@ -1056,6 +1146,8 @@ class DownloadEngine(
                     repo.update(task.id) { it.copy(localPath = null, downloadedBytes = 0L) }
                 }
             }
+            run.bytesPerSecond = 0L
+            run.linkRates = emptyList()
             ledger.flush()
         }
     }
@@ -1082,20 +1174,49 @@ class DownloadEngine(
     }
 
     private suspend fun handleCancellation(id: String) {
-        val reason = control
-        val pauseError = pendingPauseReason
-        control = null
-        pendingPauseReason = null
+        val run = activeRunFor(id) ?: ActiveRun(id, "", 0L)
+        settleControl(run)
+    }
+
+    private suspend fun settleControl(run: ActiveRun) {
+        if (!run.settled.compareAndSet(false, true)) return
+        val reason = run.control
+        val pauseError = run.pauseReason
+        run.control = null
+        run.pauseReason = null
         withContext(NonCancellable) {
             when (reason) {
                 Control.CANCEL -> {
-                    val path = runCatching { repo.find(id)?.localPath }.getOrNull()
-                    store.deleteTaskFiles(id, path)
-                    repo.remove(id)
+                    val path = runCatching { repo.find(run.taskId)?.localPath }.getOrNull()
+                    store.deleteTaskFiles(run.taskId, path)
+                    repo.remove(run.taskId)
                 }
-                else -> transition(id, DownloadLifecycle.Action.PAUSE, pauseError)
+                else -> transition(run.taskId, DownloadLifecycle.Action.PAUSE, pauseError)
             }
         }
+    }
+
+    /** One token bucket per active global cap value, shared by every running task. */
+    private fun sharedGlobalGate(settingsNow: AppSettings): RateGate? {
+        val cap = settingsNow.globalCapBytesPerSecond?.takeIf { it > 0L } ?: return null
+        synchronized(gatesLock) {
+            globalGate?.takeIf { it.first == cap }?.let { return it.second }
+            return RateGate(cap).also { globalGate = cap to it }
+        }
+    }
+
+    /** One token bucket per link cap value, shared by every running task. */
+    private fun sharedLinkGates(settingsNow: AppSettings): Map<String, RateGate> =
+        listOf(LinkIds.WIFI, LinkIds.CELLULAR).mapNotNull { id ->
+            val cap = settingsNow.capFor(id)?.takeIf { it > 0L } ?: return@mapNotNull null
+            id to sharedLinkGate(id, cap)
+        }.toMap()
+
+    private fun sharedLinkGate(linkId: String, cap: Long): RateGate = synchronized(gatesLock) {
+        linkGates[linkId]?.takeIf { it.first == cap }?.let { return it.second }
+        val gate = RateGate(cap)
+        linkGates[linkId] = cap to gate
+        gate
     }
 
     private suspend fun markFailed(id: String, throwable: Throwable) {
@@ -1219,6 +1340,7 @@ class DownloadEngine(
         const val READ_BUFFER = 64 * 1024
         const val MAX_PER_LINK = 4
         const val MAX_TOTAL_WORKERS = 6
+        const val MAX_PARALLEL_DOWNLOADS = 3
         const val STALL_TIMEOUT_MS = 45_000L
     }
 }

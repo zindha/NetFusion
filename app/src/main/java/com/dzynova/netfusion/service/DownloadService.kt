@@ -81,10 +81,8 @@ class DownloadService : Service() {
         }.isSuccess
         if (!promoted) {
             // Android refused the foreground promotion (for example the dataSync budget
-            // is exhausted). Do not run a transfer without its notification.
-            container.engine.state.value.activeTaskId?.let {
-                container.engine.pauseForSystem(it, PauseReason.SERVICE_REFUSED)
-            }
+            // is exhausted). Do not run transfers without their notification.
+            container.engine.pauseAllForSystem(PauseReason.SERVICE_REFUSED)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -102,7 +100,7 @@ class DownloadService : Service() {
             combine(container.engine.state, container.repo.tasks) { state, tasks ->
                 state to tasks
             }.collect { (state, tasks) ->
-                if (state.activeTaskId == null) {
+                if (!state.running) {
                     if (bootPending && SystemClock.elapsedRealtime() < bootDeadlineMs) {
                         // Waiting for the network after boot; hold the foreground slot
                         // while the engine's auto-resume path looks for a usable link.
@@ -145,7 +143,7 @@ class DownloadService : Service() {
         bootJob?.cancel()
         bootJob = scope.launch {
             container.ready.await()
-            val hasWork = container.engine.state.value.activeTaskId != null ||
+            val hasWork = container.engine.state.value.running ||
                 container.repo.tasks.value.any { DownloadLifecycle.isBootResumeCandidate(it) }
             if (!hasWork) {
                 stopBootWait()
@@ -153,7 +151,7 @@ class DownloadService : Service() {
             }
             val remaining = (bootDeadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
             delay(remaining)
-            if (bootPending && container.engine.state.value.activeTaskId == null) stopBootWait()
+            if (bootPending && !container.engine.state.value.running) stopBootWait()
         }
     }
 
@@ -268,13 +266,23 @@ class DownloadService : Service() {
 
     private fun buildNotification(task: DownloadTask?, state: EngineState?): android.app.Notification {
         val openApp = openAppIntent()
+        val activeCount = state?.activeTransfers?.size ?: 0
+        val multiple = activeCount > 1
 
-        val title = task?.fileName ?: getString(R.string.app_name)
+        val title = when {
+            multiple -> "$activeCount downloads"
+            else -> task?.fileName ?: getString(R.string.app_name)
+        }
         val text = if (task != null && state != null) {
             buildString {
+                if (multiple) append("$activeCount active · ")
                 append(formatSpeed(state.bytesPerSecond))
                 append(" · ")
-                append("${(task.progress * 100f).toInt()}%")
+                if (multiple) {
+                    append(task.fileName)
+                } else {
+                    append("${(task.progress * 100f).toInt()}%")
+                }
                 val cellular = state.linkRates.firstOrNull { it.linkId == LinkIds.CELLULAR }
                     ?.bytesPerSecond ?: 0L
                 if (cellular > 0L) append(" · mobile data")
@@ -294,7 +302,7 @@ class DownloadService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
 
-        if (task != null && task.totalBytes > 0L) {
+        if (!multiple && task != null && task.totalBytes > 0L) {
             builder.setProgress(1_000, (task.progress * 1_000f).toInt(), false)
         }
 

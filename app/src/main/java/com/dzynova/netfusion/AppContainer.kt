@@ -54,7 +54,7 @@ class AppContainer(context: Context) {
         // foreground with no active task while it waits for the network to come up.
         scope.launch {
             engine.state
-                .map { it.activeTaskId != null }
+                .map { it.running }
                 .distinctUntilChanged()
                 .collect { running ->
                     if (running) startTransferService()
@@ -79,9 +79,7 @@ class AppContainer(context: Context) {
     private fun startTransferService() {
         val failure = runCatching { DownloadService.start(appContext) }.exceptionOrNull() ?: return
         if (failure is IllegalStateException || failure is SecurityException) {
-            engine.state.value.activeTaskId?.let { id ->
-                engine.pauseForSystem(id, PauseReason.SERVICE_REFUSED)
-            }
+            engine.pauseAllForSystem(PauseReason.SERVICE_REFUSED)
         }
     }
 }

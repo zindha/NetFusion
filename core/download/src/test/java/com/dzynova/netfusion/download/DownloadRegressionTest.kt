@@ -27,8 +27,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -388,6 +390,114 @@ class DownloadRegressionTest {
                 assertTrue("Redirect should fail: $failure", failure is IOException)
                 assertEquals(1, server.requestCount)
             } finally { closeClient(client) }
+        }
+    }
+
+    @Test fun `parallel slots run multiple downloads at once`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, repo, _, _, server, _ ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val payload = if (request.path?.endsWith("/one") == true) "A" else "B"
+                    return MockResponse().setResponseCode(206)
+                        .setHeader("Content-Range", "bytes 0-1023/1024")
+                        .setBody(payload.repeat(1024))
+                        .throttleBody(128, 100, TimeUnit.MILLISECONDS)
+                }
+            }
+            val first = DownloadTask(id = "parallel-1", url = server.url("/one").toString(),
+                fileName = "one.bin", totalBytes = 1024, chunkSize = 1024, totalChunks = 1)
+            val second = DownloadTask(id = "parallel-2", url = server.url("/two").toString(),
+                fileName = "two.bin", totalBytes = 1024, chunkSize = 1024, totalChunks = 1)
+            repo.add(first)
+            repo.add(second)
+            engine.start()
+            engine.enqueue(first.id)
+            engine.enqueue(second.id)
+
+            withTimeout(3000) { engine.state.first { it.activeTransfers.size == 2 } }
+            val completed = withTimeout(6000) {
+                repo.tasks.first { tasks -> tasks.all { it.status == DownloadStatus.COMPLETED } }
+            }
+            val paths = completed.associate { it.id to File(requireNotNull(it.localPath)) }
+            assertEquals("A".repeat(1024), paths.getValue("parallel-1").readText())
+            assertEquals("B".repeat(1024), paths.getValue("parallel-2").readText())
+        }
+    }
+
+    @Test fun `parallel slots are bounded to three active downloads`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, repo, _, _, server, _ ->
+            repeat(4) { index ->
+                server.enqueue(MockResponse().setResponseCode(206)
+                    .setHeader("Content-Range", "bytes 0-1023/1024")
+                    .setBody(('A' + index).toString().repeat(1024))
+                    .throttleBody(128, 100, TimeUnit.MILLISECONDS))
+            }
+            val tasks = (1..4).map { index ->
+                DownloadTask(id = "slot-$index", url = server.url("/slot-$index").toString(),
+                    fileName = "slot-$index.bin", totalBytes = 1024, chunkSize = 1024, totalChunks = 1)
+            }
+            tasks.forEach { repo.add(it) }
+            engine.start()
+            tasks.forEach { engine.enqueue(it.id) }
+
+            withTimeout(3000) {
+                engine.state.first { it.activeTransfers.size == 3 && it.queuedCount == 1 }
+            }
+            withTimeout(8000) {
+                repo.tasks.first { list -> list.all { it.status == DownloadStatus.COMPLETED } }
+            }
+            assertEquals(4, repo.tasks.value.size)
+        }
+    }
+
+    @Test fun `pausing one parallel task leaves the other running`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, repo, _, _, server, _ ->
+            repeat(2) {
+                server.enqueue(MockResponse().setResponseCode(206)
+                    .setHeader("Content-Range", "bytes 0-1023/1024")
+                    .setBody("A".repeat(1024))
+                    .throttleBody(128, 100, TimeUnit.MILLISECONDS))
+            }
+            val first = DownloadTask(id = "pause-a", url = server.url("/a").toString(),
+                fileName = "a.bin", totalBytes = 1024, chunkSize = 1024, totalChunks = 1)
+            val second = DownloadTask(id = "pause-b", url = server.url("/b").toString(),
+                fileName = "b.bin", totalBytes = 1024, chunkSize = 1024, totalChunks = 1)
+            repo.add(first)
+            repo.add(second)
+            engine.start()
+            engine.enqueue(first.id)
+            engine.enqueue(second.id)
+
+            withTimeout(3000) { engine.state.first { it.activeTransfers.size == 2 } }
+            engine.pause(first.id)
+            withTimeout(3000) { repo.tasks.first { list -> list.first { it.id == first.id }.status == DownloadStatus.PAUSED } }
+            withTimeout(6000) {
+                repo.tasks.first { list -> list.first { it.id == second.id }.status == DownloadStatus.COMPLETED }
+            }
+            assertEquals(DownloadStatus.PAUSED, repo.find(first.id)?.status)
+            assertEquals(0, engine.state.value.queuedCount)
+        }
+    }
+
+    @Test fun `parallel single streams share the global cap`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, repo, _, settings, server, _ ->
+            settings.setGlobalCap(16L * 1024)
+            repeat(2) { server.enqueue(MockResponse().setBody("X".repeat(16 * 1024))) }
+            val first = DownloadTask(id = "shared-1", url = server.url("/shared-1").toString(),
+                fileName = "shared-1.bin", totalBytes = 16L * 1024, supportsRanges = false)
+            val second = DownloadTask(id = "shared-2", url = server.url("/shared-2").toString(),
+                fileName = "shared-2.bin", totalBytes = 16L * 1024, supportsRanges = false)
+            repo.add(first)
+            repo.add(second)
+            val started = System.nanoTime()
+            val jobOne = launch(Dispatchers.IO) { invokeSuspend(engine, "runSingleStream", first) }
+            val jobTwo = launch(Dispatchers.IO) { invokeSuspend(engine, "runSingleStream", second) }
+            jobOne.join()
+            jobTwo.join()
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertEquals(DownloadStatus.COMPLETED, repo.find(first.id)?.status)
+            assertEquals(DownloadStatus.COMPLETED, repo.find(second.id)?.status)
+            assertTrue("One shared 16 KB/s bucket should pace 32 KB, took ${elapsedMs}ms", elapsedMs >= 700)
         }
     }
 

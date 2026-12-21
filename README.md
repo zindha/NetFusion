@@ -29,10 +29,13 @@ Release signing certificate SHA-256:
   browser intercepting a file download).
 - NetFusion probes the URL with a `Range: bytes=0-0` request, learns the real size, and
   cuts the file into chunks: 1 MB up to 16 MB, 4 MB up to 256 MB, 8 MB above that.
-- Per-link workers pull chunks from a shared queue, so the faster link naturally takes more
-  work. Up to 6 workers total, at most 4 per link.
-- Progress, per-link share, live speed, and ETA are shown while the transfer runs.
-- One transfer is active at a time; links added while a transfer runs wait in a queue.
+- Each active transfer uses per-link workers pulling from a shared chunk queue, so a
+  faster link naturally takes more work (up to 6 workers per transfer, at most 4 per link).
+- Progress, per-link share, live speed, and ETA are shown for each running transfer, with
+  aggregate throughput and per-link share across all active transfers.
+- Up to three transfers run at once; additional downloads wait in the queue. Per-link and
+  global speed caps, the daily cellular budget, and daily counters are shared across every
+  active transfer.
 - Completed files land in the shared Downloads folder under `Download/NetFusion/<category>`
   and open through the system viewer; no storage permission is requested. On Android 10+ the
   transfer writes directly into a pending MediaStore item that is published on completion;
@@ -129,9 +132,9 @@ Consequences worth knowing:
 - A 45-second no-progress watchdog fails the task instead of hanging.
 - Consent and budget gates are checked at probe, resume, dispatch, and every body read;
   concurrent workers reserve their byte allowance before reading.
-- A foreground `dataSync` service (with a notification) keeps the active transfer alive. If
-  Android refuses the service start or the six-hour foreground budget runs out, the task is
-  paused with a reason instead of being killed mid-chunk.
+- A foreground `dataSync` service (with a notification) keeps active transfers alive. If
+  Android refuses the service start or the six-hour foreground budget runs out, running and
+  queued tasks are paused with a reason instead of being killed mid-chunk.
 - A single-stream fallback is not resumable. Pending output belongs to its task, so cleaning
   up a failed stream never deletes another task's same-named file.
 - Settings and task state are persisted as `SharedPreferences` plus a Gson-written JSON file.
@@ -152,8 +155,8 @@ Consequences worth knowing:
   that states it uses the data plan, keeps cellular alive under Wi-Fi, applies only to
   downloads started in NetFusion, and can be limited or turned off at any time.
 - **Speed caps** — Wi-Fi, mobile-data, and global sliders, 0–50 MB/s (`UNLIMITED` at zero),
-  enforced by token buckets inside the read loop. The global cap is one shared bucket across
-  all links, in both ranged and single-stream downloads.
+  enforced by token buckets inside the read loop. Each global and per-link bucket is shared
+  across all active transfers in both ranged and single-stream downloads.
 - **Daily cellular budget** — 0–20 GB (`NO LIMIT` at zero). Once reached, the cellular link
   is dropped from allocation and its in-flight reads stop; remaining work moves to other
   links.
@@ -267,15 +270,16 @@ Verified on a Pixel 7 API 34 emulator:
 
 Automated checks at v1.0.3:
 
-- 94 JUnit tests across 16 test suites (app 8, core/download 63, core/model 15, core/net 8),
+- 98 JUnit tests across 16 test suites (app 8, core/download 67, core/model 15, core/net 8),
   run for both debug and release variants. Coverage includes chunk planning and split
   candidates, `Content-Range` parsing, probe behaviour (range support, 200 fallback, gzip
   rejection, 416, header parsing), journal round-trips and split restoration, chunk merge and
   rate gates, boost control, redirect guard, ledger flush, browser request context, media
   store resume, download regression scenarios (consent, budgets, global and per-link caps,
-  validators, cancellation, stale counters, interrupted-task restore), submission state
-  machine, download lifecycle (including boot-resume candidacy), and Settings persistence
-  and storage-folder labels.
+  validators, cancellation, stale counters, interrupted-task restore), parallel slot
+  scheduling (concurrent transfers, three-slot limit, independent pause, shared global cap),
+  submission state machine, download lifecycle (including boot-resume candidacy), and
+  Settings persistence and storage-folder labels.
 - Lint: 0 errors and 16 non-blocking warnings per variant (dependency-update notices,
   icon/resource suggestions, backup rules, SDK suggestions, a SAM-instance warning, and one
   KTX suggestion).
@@ -284,11 +288,12 @@ Automated checks at v1.0.3:
   checksums match the local builds.
 
 Not yet verified on physical hardware: real dual-radio handover on carrier networks,
-OEM-specific background restrictions, MediaStore behaviour across devices, boot auto-resume
-across an actual reboot (the receiver and manifest gating are built, and restore/candidacy
-logic is unit-tested), custom-folder downloads through the Storage Access Framework picker,
-and the Android 15 foreground-service timeout on a device (the handling is implemented and
-the code paths are covered by unit tests).
+OEM-specific background restrictions, parallel transfers under real network contention,
+MediaStore behaviour across devices, boot auto-resume across an actual reboot (the receiver
+and manifest gating are built, and restore/candidacy logic is unit-tested), custom-folder
+downloads through the Storage Access Framework picker, and the Android 15
+foreground-service timeout on a device (the handling is implemented and the code paths are
+covered by unit tests).
 
 ## Known limitations and roadmap
 
@@ -301,8 +306,9 @@ the code paths are covered by unit tests).
   read/write document access for ranged chunks (local storage and SD cards do); cloud
   document providers may not support this. New downloads use the chosen folder, while
   existing files and active transfers keep their original destination.
-- **One active transfer** — additional downloads queue behind the current one; parallel
-  downloads are not supported.
+- **Three parallel transfers** — up to three downloads run at once; additional downloads
+  wait in the queue. Each active transfer has its own worker pool, while the links' speed
+  caps, daily budget, and counters are shared across them.
 - **Boot auto-resume is disabled on Android 15+** — Android forbids `BOOT_COMPLETED`
   receivers from launching `dataSync` foreground services, so the boot receiver is disabled
   on API 35+. On Android 8–14 it resumes interrupted transfers after reboot; restored tasks

@@ -76,6 +76,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dzynova.netfusion.model.ActiveTransfer
 import com.dzynova.netfusion.model.DownloadStatus
 import com.dzynova.netfusion.model.DownloadTask
 import com.dzynova.netfusion.model.EngineState
@@ -152,6 +153,7 @@ fun DownloadsScreen(
                         activeCount = links.count { it.available && it.enabled },
                         runningCount = links.count { it.bytesPerSecond > 0L },
                         activeFileName = engine.activeFileName,
+                        activeTransferCount = engine.activeTransfers.size,
                         history = history,
                     )
                 }
@@ -314,6 +316,7 @@ private fun SpeedHero(
     activeCount: Int,
     runningCount: Int,
     activeFileName: String?,
+    activeTransferCount: Int,
     history: List<Long>,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -395,7 +398,15 @@ private fun SpeedHero(
                     color = if (running) colors.onSurface else colors.onSurfaceVariant,
                 )
             }
-            if (running && !activeFileName.isNullOrBlank()) {
+            if (running && activeTransferCount > 1) {
+                MonoText(
+                    text = "NOW · $activeTransferCount ACTIVE TRANSFERS",
+                    size = 11.sp,
+                    letterSpacing = 0.4.sp,
+                    maxLines = 1,
+                    color = colors.onSurfaceVariant,
+                )
+            } else if (running && !activeFileName.isNullOrBlank()) {
                 MonoText(
                     text = "NOW · $activeFileName",
                     size = 11.sp,
@@ -595,7 +606,8 @@ private fun TransferRow(
     val palette = LocalLinkColors.current
     val category = FileCategory.categorize(task.fileName, task.contentType)
     val transferred = task.wifiBytes + task.cellularBytes
-    val isLive = engine.activeTaskId == task.id
+    val liveTransfer = engine.transferFor(task.id)
+    val isLive = liveTransfer != null
 
     Panel(modifier = modifier) {
         Column(Modifier.fillMaxWidth()) {
@@ -630,7 +642,7 @@ private fun TransferRow(
             Spacer(Modifier.height(10.dp))
 
             MonoText(
-                text = taskStatusLine(task, engine, isLive),
+                text = taskStatusLine(task, liveTransfer),
                 size = 11.5.sp,
                 letterSpacing = 0.2.sp,
                 color = if (task.status == DownloadStatus.FAILED) colors.error else colors.onSurfaceVariant,
@@ -923,24 +935,29 @@ private fun statusColor(
     else -> colors.onSurfaceVariant
 }
 
-private fun taskStatusLine(task: DownloadTask, engine: EngineState, isLive: Boolean): String = when (task.status) {
+private fun taskStatusLine(
+    task: DownloadTask,
+    live: ActiveTransfer?,
+): String = when (task.status) {
     DownloadStatus.DOWNLOADING -> buildString {
+        val isLive = live != null
+        val rate = live?.bytesPerSecond ?: 0L
         append(formatBytes(task.downloadedBytes))
         if (task.totalBytes > 0L) {
             append(" / ${formatBytes(task.totalBytes)}")
             if (isLive) {
-                append(" · ${formatEta(task.totalBytes - task.downloadedBytes, engine.bytesPerSecond)} LEFT")
-                append(" · ${formatSpeed(engine.bytesPerSecond)}")
+                append(" · ${formatEta(task.totalBytes - task.downloadedBytes, rate)} LEFT")
+                append(" · ${formatSpeed(rate)}")
             }
         } else if (isLive) {
-            append(" · SIZE UNKNOWN · ${formatSpeed(engine.bytesPerSecond)}")
+            append(" · SIZE UNKNOWN · ${formatSpeed(rate)}")
         } else {
             append(" · SIZE UNKNOWN")
         }
     }
 
     DownloadStatus.PROBING -> "PROBING RANGE SUPPORT"
-    DownloadStatus.QUEUED -> "WAITING FOR THE ACTIVE SLOT"
+    DownloadStatus.QUEUED -> "WAITING FOR A FREE SLOT"
     DownloadStatus.PAUSED -> buildString {
         append(formatBytes(task.downloadedBytes))
         if (task.totalBytes > 0L) append(" / ${formatBytes(task.totalBytes)}")

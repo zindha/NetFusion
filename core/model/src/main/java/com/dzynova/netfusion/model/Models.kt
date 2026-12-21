@@ -94,12 +94,29 @@ data class LinkRate(
     val bytesTransferred: Long,
 )
 
+/** Live stats for one task while it occupies a parallel transfer slot. */
+data class ActiveTransfer(
+    val taskId: String,
+    val fileName: String,
+    val bytesPerSecond: Long = 0L,
+    val linkRates: List<LinkRate> = emptyList(),
+)
+
 data class EngineState(
     val activeTaskId: String? = null,
     val activeFileName: String? = null,
     val bytesPerSecond: Long = 0L,
     val linkRates: List<LinkRate> = emptyList(),
     val queuedCount: Int = 0,
+    /** Every running transfer, in slot-start order; [activeTaskId] is the first entry. */
+    val activeTransfers: List<ActiveTransfer> = emptyList(),
 ) {
-    val running: Boolean get() = activeTaskId != null
+    val running: Boolean get() = activeTransfers.isNotEmpty() || activeTaskId != null
+
+    val activeTaskIds: Set<String>
+        get() = activeTransfers.mapTo(LinkedHashSet()) { it.taskId }
+            .apply { activeTaskId?.let { add(it) } }
+
+    fun transferFor(taskId: String): ActiveTransfer? =
+        activeTransfers.firstOrNull { it.taskId == taskId }
 }
