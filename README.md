@@ -26,14 +26,23 @@
   <a href="#credits">Credits</a>
 </p>
 
-## Download
+<h2 align="center">Download</h2>
 
-**[Download NetFusion v1.1.0 for Android](https://github.com/zindha/NetFusion/releases/download/v1.1.0/NetFusion-v1.1.0.apk)** · Signed APK · 3.73 MB · Android 8.0+
+<p align="center">
+  <a href="https://github.com/zindha/NetFusion/releases/download/v1.1.0/NetFusion-v1.1.0.apk"><img src="https://img.shields.io/badge/Download_APK-v1.1.0-2EA44F?style=for-the-badge&amp;logo=android&amp;logoColor=white" alt="Download NetFusion v1.1.0 APK"></a>
+</p>
 
-[GitHub release](https://github.com/zindha/NetFusion/releases/tag/v1.1.0) · [What's new](docs/releases/v1.1.0.md)
+<p align="center">
+  <strong>Android 8.0+</strong> · 3.73 MB · Signed APK
+</p>
+
+<p align="center">
+  <a href="docs/releases/v1.1.0.md">What's New</a> ·
+  <a href="https://github.com/zindha/NetFusion/releases">All Releases</a>
+</p>
 
 <details>
-<summary>Verify the APK and signing certificate</summary>
+<summary>🔐 Verify download integrity</summary>
 
 Version code **5** · Minimum API **26** · File size **3,725,007 bytes**
 
@@ -352,7 +361,7 @@ $env:JAVA_HOME="C:\Program Files\Android\Android Studio\jbr"
 # Lint both variants
 .\gradlew.bat :app:lintDebug :app:lintRelease
 
-# Release builds (requires signing setup below)
+# Release builds
 .\gradlew.bat :app:assembleRelease :app:bundleRelease
 ```
 
@@ -364,59 +373,6 @@ Outputs:
 
 The debug build uses application ID `com.dzynova.netfusion.debug` and a `-debug` version
 suffix, so it can sit next to a release install.
-
-Release builds are minified with R8 and use resource shrinking. Release signing reads
-`keystore.properties` from the repo root (gitignored; keys `storeFile`, `storePassword`,
-`keyAlias`, `keyPassword`), or a file passed with
-`-Pnetfusion.signingProps=/path/to/file`. `storeFile` is resolved relative to the repo root,
-and the keystore itself is gitignored. Release signing requires a configured keystore;
-without one, Gradle cannot produce a signed release artifact.
-
-## Status
-
-Earlier Pixel 7 API 34 emulator checks (before v1.1.0):
-
-- 40 MB range download completed with a matching MD5.
-- Pause at 85%, resume, completion with matching MD5.
-- Kill during transfer at 31%, relaunch (task restored as paused), resume, completion with
-  matching MD5.
-- Minified release APK (R8) completed the same 40 MB download with a matching MD5.
-- UI review of all four screens in light and dark themes, consent and tuning states, add-link
-  sheet, browser download confirmation, and 130% display type.
-
-Automated checks for v1.1.0:
-
-- 136 JUnit tests across 17 test suites (app 36, core/download 77, core/model 15, core/net
-  8), run for both debug and release variants. Coverage includes chunk planning and split
-  candidates, `Content-Range` parsing, probe behaviour (range support, 200 fallback, gzip
-  rejection, 416, header parsing), journal round-trips and split restoration, chunk merge and
-  rate gates, shared speed-limiter buckets, boost control, redirect guard, ledger flush and
-  atomic budget charging, browser request context, media store resume, download regression
-  scenarios (consent, budgets, global and per-link caps, validators, cancellation, stale
-  counters, interrupted-task restore), parallel slot scheduling (concurrent transfers,
-  three-slot limit, independent pause, shared global cap), submission state machine,
-  download lifecycle (including boot-resume candidacy), Settings persistence, storage-folder
-  labels, and Fusion Routing (IPv4 and IPv6 TCP/UDP parsing and checksums, MSS options,
-  IPv6 fallback, virtual DNS, BOOST/ALWAYS/consent/budget link policy, notification status
-  text for standby/budget/consent states, reset when no link is usable or a pinned link is
-  lost, adaptive weighting, timeout recovery, stale samples, shared connect deadlines,
-  withdrawn backups, idle UDP expiry, writer shutdown, and loopback TCP/UDP relay and setup failover).
-- Offline lint: 0 errors and 9 warnings per variant (icon/resource suggestions, backup
-  rules, SDK suggestions, a SAM-instance warning in `DownloadService`, and one KTX
-  suggestion). Online dependency-update checks were excluded from this run.
-- Release artifacts built and signed with the upload key; `apksigner verify` passes
-  (APK Signature Scheme v2) and the AAB passes `jarsigner -verify`.
-
-Not yet verified on physical hardware: real dual-radio handover on carrier networks,
-OEM-specific background restrictions, parallel transfers under real network contention,
-MediaStore behaviour across devices, boot auto-resume across an actual reboot (the receiver
-and manifest gating are built, and restore/candidacy logic is unit-tested), custom-folder
-downloads through the Storage Access Framework picker, the Android 15 foreground-service
-timeout on a device (the handling is implemented and the code paths are covered by unit
-tests), and Fusion Routing inside a real Android `VpnService` tunnel across real Wi-Fi and
-cellular links (the packet codec, link policy, reset path, and loopback TCP/UDP relay are
-unit-tested, and the service, manifest declaration, consent flow, and notification are
-built but have not been exercised on hardware).
 
 ## Known limitations and roadmap
 
@@ -446,16 +402,9 @@ built but have not been exercised on hardware).
 - **Android 8–9 storage** uses the app-specific directory because the shared Downloads folder
   is not writable there without legacy storage permissions.
 
-### Phase 3 priorities
-
-Per-app routing, live per-link statistics, adaptive link selection, setup failover,
-idle worker and packet allocation improvements, and dual-stack forwarding are implemented
-in v1.1.0. The signed APK is published. Android device and emulator verification
-remains pending.
-
 ## Credits
 
-Special thanks to the **Plexo team** for inspiring NetFusion.
+Special thanks to the team behind [**Plexo**](https://github.com/anmolkapil/plexo) for inspiring NetFusion.
 
 ## License
 
