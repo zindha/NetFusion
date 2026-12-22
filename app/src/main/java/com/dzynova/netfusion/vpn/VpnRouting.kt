@@ -3,8 +3,27 @@ package com.dzynova.netfusion.vpn
 import com.dzynova.netfusion.download.AppSettings
 import com.dzynova.netfusion.model.LinkIds
 import java.net.DatagramSocket
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.Socket
+
+/** A virtual resolver can proxy a DNS message across address families. */
+internal data class RouteFamilies(val ipv4: Boolean, val ipv6: Boolean) {
+    fun supports(key: FlowKey): Boolean = when {
+        key.virtualDns -> ipv4 || ipv6
+        key.destination is Inet6Address -> ipv6
+        else -> ipv4
+    }
+
+    fun resolver(servers: List<InetAddress>, preferV6: Boolean): InetAddress {
+        val usable = servers.filter {
+            !it.isLoopbackAddress && !it.isAnyLocalAddress && !it.isMulticastAddress &&
+                (if (it is Inet6Address) ipv6 else ipv4)
+        }
+        return usable.firstOrNull { (it is Inet6Address) == preferV6 } ?: usable.firstOrNull()
+            ?: InetAddress.getByName(if (ipv4) "1.1.1.1" else "2606:4700:4700::1111")
+    }
+}
 
 /** A live link an outbound relay socket can be bound to. */
 interface OutboundLink {

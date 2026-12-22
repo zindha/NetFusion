@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
@@ -23,6 +22,8 @@ import com.dzynova.netfusion.model.LinkIds
 import com.dzynova.netfusion.net.AvailableLink
 import com.dzynova.netfusion.ui.MainActivity
 import com.dzynova.netfusion.vpn.AdaptiveSelector
+import com.dzynova.netfusion.vpn.FlowKey
+import com.dzynova.netfusion.vpn.RouteFamilies
 import com.dzynova.netfusion.vpn.OutboundLink
 import com.dzynova.netfusion.vpn.PacketSink
 import com.dzynova.netfusion.vpn.RoutingCandidate
@@ -42,12 +43,12 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.DatagramSocket
-import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.Socket
 
 /**
- * Optional local VPN. Other apps' IPv4 TCP and UDP connections are terminated in user
+ * Optional local VPN. Other apps' IPv4 and IPv6 TCP and UDP connections are terminated in user
  * space and relayed through outbound sockets bound to a link chosen by [RoutingPolicy].
  * Every flow stays on the link picked for it; there is no relay, no remote server, and
  * NetFusion's own package is excluded from the tunnel so downloads keep fusing both links.
@@ -60,6 +61,8 @@ class FusionVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
     private val selector = AdaptiveSelector { android.os.SystemClock.elapsedRealtime() }
+    private val ipv6Selector = AdaptiveSelector { android.os.SystemClock.elapsedRealtime() }
+    private val dnsSelector = AdaptiveSelector { android.os.SystemClock.elapsedRealtime() }
     private val notificationLock = Any()
     private var lastNotificationText: String? = null
 
@@ -150,7 +153,8 @@ class FusionVpnService : VpnService() {
             .addRoute("0.0.0.0", 0)
             .addAddress("fd00:111::2", 128)
             .addRoute("::", 0)
-            .addDnsServer("10.111.0.53")
+            .addDnsServer(VpnConstants.DNS4)
+            .addDnsServer(VpnConstants.DNS6)
         val apps = container.settings.settings.value.routingApps
         var added = 0
         for (name in apps.filterPackages(packageName)) {
@@ -177,8 +181,9 @@ class FusionVpnService : VpnService() {
             }
         }
         val gate = ServiceTrafficGate(container)
-        val newForwarder = VpnForwarder(sink, { selectLink() }, gate) { failed ->
-            selectLink((failed as ServiceLink).available.network.networkHandle)
+        val newForwarder = VpnForwarder(sink, { selectLink(it) }, gate) { failed ->
+            failed as ServiceLink
+            selectLink(failed.key, failed.available.network.networkHandle)
         }
         synchronized(lock) {
             if (stopping) {
@@ -234,7 +239,7 @@ class FusionVpnService : VpnService() {
         }
     }
 
-    private fun selectLink(excludeHandle: Long? = null): OutboundLink? {
+    private fun selectLink(key: FlowKey, excludeHandle: Long? = null): OutboundLink? {
         if (stopping) return null
         val live = container.links.links.value
         val settingsNow = container.settings.settings.value
@@ -246,15 +251,24 @@ class FusionVpnService : VpnService() {
             settingsNow,
             container.ledger.bytesToday(LinkIds.CELLULAR),
         )
-        val networks = allowed.mapNotNull { live[it.id] }.associateBy { it.network.networkHandle }
+        val networks = allowed.mapNotNull { live[it.id] }
+            .filter { RouteFamilies(it.hasIpv4, it.hasIpv6).supports(key) }
+            .associateBy { it.network.networkHandle }
+        // The virtual resolver can use either family. Keep its candidate set from
+        // resetting the round-robin credits of native connections on mixed networks.
+        val familySelector = when {
+            key.virtualDns -> dnsSelector
+            key.destination is Inet6Address -> ipv6Selector
+            else -> selector
+        }
         // Exclude only after policy filtering: a failed destination must not override BOOST.
         // Looking up a backup must not consume a turn or clear adaptive history.
         val handle = if (excludeHandle != null) {
             networks.keys.firstOrNull { it != excludeHandle }
         } else {
-            selector.choose(networks.keys.toList(), settingsNow.adaptiveRouting)
+            familySelector.choose(networks.keys.toList(), settingsNow.adaptiveRouting)
         } ?: return null
-        return ServiceLink(networks.getValue(handle), applicationContext, selector)
+        return ServiceLink(networks.getValue(handle), key, familySelector)
     }
 
     private fun stopRouting() {
@@ -370,7 +384,7 @@ class FusionVpnService : VpnService() {
 
     private class ServiceLink(
         val available: AvailableLink,
-        private val context: Context,
+        val key: FlowKey,
         private val selector: AdaptiveSelector,
     ) : OutboundLink {
         override val id: String = available.id
@@ -389,13 +403,9 @@ class FusionVpnService : VpnService() {
         }
 
         override fun upstreamDns(): InetAddress {
-            val connectivity = runCatching {
-                context.getSystemService(ConnectivityManager::class.java)
-                    ?.getLinkProperties(available.network)
-            }.getOrNull()
-            return connectivity?.dnsServers?.firstOrNull {
-                it is Inet4Address && !it.isLoopbackAddress && !it.isAnyLocalAddress
-            } ?: InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1))
+            return RouteFamilies(available.hasIpv4, available.hasIpv6).resolver(
+                available.properties?.dnsServers.orEmpty(), key.destination is Inet6Address,
+            )
         }
     }
 
@@ -404,6 +414,11 @@ class FusionVpnService : VpnService() {
             val serviceLink = link as? ServiceLink ?: return false
             val live = container.links.links.value[link.id] ?: return false
             if (live.network != serviceLink.available.network) return false
+            if (!RouteFamilies(live.hasIpv4, live.hasIpv6).supports(serviceLink.key)) return false
+            if (serviceLink.key.virtualDns && live !== serviceLink.available &&
+                (live.properties?.dnsServers != serviceLink.available.properties?.dnsServers ||
+                    live.hasIpv4 != serviceLink.available.hasIpv4 || live.hasIpv6 != serviceLink.available.hasIpv6)
+            ) return false
             val settingsNow = container.settings.settings.value
             if (!settingsNow.isEnabled(link.id)) return false
             if (link.isCellular) {

@@ -3,6 +3,7 @@ package com.dzynova.netfusion.vpn
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -15,12 +16,17 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 data class FlowKey(
-    val source: Int,
+    val source: InetAddress,
     val sourcePort: Int,
-    val destination: Int,
+    val destination: InetAddress,
     val destinationPort: Int,
     val protocol: Int,
-)
+) {
+    val virtualDns: Boolean get() = destinationPort == VpnConstants.DNS_PORT &&
+        (destination == VpnConstants.DNS4 || destination == VpnConstants.DNS6)
+
+    fun target(link: OutboundLink): InetAddress = if (virtualDns) link.upstreamDns() else destination
+}
 
 // Socket.connect treats zero as unlimited, so signal an exhausted deadline separately.
 internal fun connectTimeoutMs(elapsedMs: Long, hasBackup: Boolean): Int? {
@@ -163,10 +169,10 @@ class TcpFlow(
             try {
                 if (!gate.usable(candidate)) throw IOException("Link unavailable")
                 val hasBackup = attempt == 0 && alternate(candidate) != null
-                val target = destination()
+                val target = key.target(link)
                 candidate.bind(active)
                 active.tcpNoDelay = true
-                val address = InetSocketAddress(target.first, target.second)
+                val address = InetSocketAddress(target, key.destinationPort)
                 val started = System.nanoTime()
                 val timeout = connectTimeoutMs(TimeUnit.NANOSECONDS.toMillis(started - start), hasBackup)
                     ?: throw IOException("Connect deadline expired")
@@ -245,15 +251,6 @@ class TcpFlow(
         } finally {
             finish(sendRst = false)
         }
-    }
-
-    private fun destination(): Pair<java.net.InetAddress, Int> {
-        if (key.destination == VpnConstants.VIRTUAL_DNS_ADDRESS &&
-            key.destinationPort == VpnConstants.DNS_PORT
-        ) {
-            return link.upstreamDns() to VpnConstants.DNS_PORT
-        }
-        return IpPacket.toInet4(key.destination) to key.destinationPort
     }
 
     private fun startWriter(output: OutputStream) {

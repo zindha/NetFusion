@@ -1,22 +1,21 @@
 package com.dzynova.netfusion.vpn
 
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 object VpnConstants {
-    val VIRTUAL_DNS_ADDRESS: Int = IpPacket.addressOf("10.111.0.53")
+    val DNS4: InetAddress = InetAddress.getByName("10.111.0.53")
+    val DNS6: InetAddress = InetAddress.getByName("fd00:111::53")
     const val DNS_PORT = 53
     const val MTU = 1500
 }
 
-/**
- * Demultiplexes IPv4 packets read from the TUN interface into per-connection flows.
- * TCP and UDP flows pin one link after socket setup. IPv6 receives an immediate
- * ICMPv6 unreachable reply; ICMP and fragmented IPv4 packets are dropped.
- */
+/** Demultiplex unfragmented IPv4 and IPv6 traffic. Both families pin flows after setup. */
 class VpnForwarder(
     private val sink: PacketSink,
-    private val selectLink: () -> OutboundLink?,
+    private val selectLink: (FlowKey) -> OutboundLink?,
     private val trafficGate: TrafficGate,
     private val alternate: (OutboundLink) -> OutboundLink? = { null },
 ) {
@@ -26,14 +25,7 @@ class VpnForwarder(
 
     fun handlePacket(packet: ByteArray, length: Int) {
         if (length <= 0 || length > packet.size) return
-        val version = (packet[0].toInt() ushr 4) and 0x0F
-        if (version == 6) {
-            Ipv6Reject.unreachable(packet, 0, length)?.let(sink::send)
-            return
-        }
-        if (version != 4) return
-        val ip = IpPacket.parseIpv4(packet, 0, length) ?: return
-        if (ip.moreFragments || ip.fragmentOffset != 0) return
+        val ip = IpPacket.parseIp(packet, 0, length) ?: return
         when (ip.protocol) {
             IpPacket.PROTOCOL_TCP -> handleTcp(packet, length, ip)
             IpPacket.PROTOCOL_UDP -> handleUdp(packet, length, ip)
@@ -65,8 +57,8 @@ class VpnForwarder(
         }
     }
 
-    private fun handleTcp(packet: ByteArray, length: Int, ip: Ipv4Header) {
-        val segment = IpPacket.parseTcp(packet, 0, length) ?: return
+    private fun handleTcp(packet: ByteArray, length: Int, ip: IpHeader) {
+        val segment = IpPacket.parseTcp(packet, ip) ?: return
         val key = FlowKey(
             source = ip.source,
             sourcePort = segment.sourcePort,
@@ -80,9 +72,10 @@ class VpnForwarder(
             return
         }
         if (segment.hasSyn && !segment.hasAck) {
-            val link = selectLink()
+            val link = selectLink(key)
             if (link == null) {
-                sendReset(key, segment)
+                if (ip.destination is Inet6Address) Ipv6Reject.unreachable(packet, 0, length)?.let(sink::send)
+                else sendReset(key, segment)
                 return
             }
             val flow = TcpFlow(
@@ -104,8 +97,8 @@ class VpnForwarder(
         }
     }
 
-    private fun handleUdp(packet: ByteArray, length: Int, ip: Ipv4Header) {
-        val datagram = IpPacket.parseUdp(packet, 0, length) ?: return
+    private fun handleUdp(packet: ByteArray, length: Int, ip: IpHeader) {
+        val datagram = IpPacket.parseUdp(packet, ip) ?: return
         val key = FlowKey(
             source = ip.source,
             sourcePort = datagram.sourcePort,
@@ -118,7 +111,11 @@ class VpnForwarder(
             existing.onPacket(datagram.payload)
             return
         }
-        val primary = selectLink() ?: return
+        val primary = selectLink(key)
+        if (primary == null) {
+            if (ip.destination is Inet6Address) Ipv6Reject.unreachable(packet, 0, length)?.let(sink::send)
+            return
+        }
         if (startUdp(key, primary, datagram.payload)) return
         val backup = alternate(primary) ?: return
         startUdp(key, backup, datagram.payload)

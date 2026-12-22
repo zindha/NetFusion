@@ -277,8 +277,8 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
                 "• Per-link and global caps, the daily mobile budget, and today's counters " +
                 "apply to relayed traffic too.\n" +
                 "• NetFusion's own downloads stay outside the tunnel and keep fusing links.\n" +
-                "• No relay or NetFusion server is involved. IPv6 is refused so apps fall back " +
-                "to IPv4; ping and fragmented IPv4 are not relayed.\n\n" +
+                "• IPv4 and IPv6 use local forwarding without a NetFusion server. " +
+                "Ping, fragments and IPv6 extension headers are unsupported.\n\n" +
                 "Android will now ask for VPN permission. You can stop routing from its " +
                 "notification or this switch at any time.",
             confirm = "Continue",

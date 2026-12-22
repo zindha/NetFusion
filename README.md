@@ -45,7 +45,7 @@ Release signing certificate SHA-256:
   Framework) can select another destination on Android 8+. New downloads then save directly
   in that folder using the app's persisted read/write grant; existing files stay where they
   are, the grant can be reset to the default at any time, and no storage permission is added.
-- Optional **Fusion Routing** in Settings → Routing routes other apps' IPv4 TCP and UDP
+- Optional **Fusion Routing** in Settings → Routing routes other apps' IPv4 and IPv6 TCP and UDP
   connections through the links enabled in NetFusion. It is a local-only `VpnService`: no
   relay or server is involved, NetFusion's own downloads are excluded from the tunnel, and
   routing is off by default. Android's VPN consent prompt is shown the first time it is
@@ -116,12 +116,13 @@ Consequences worth knowing:
 ### Fusion Routing (local VPN)
 
 Fusion Routing is optional and separate from downloads. When switched on in Settings,
-NetFusion establishes a local TUN interface (`10.111.0.2/32`, virtual DNS `10.111.0.53`,
+NetFusion establishes a local TUN interface (`10.111.0.2/32` and `fd00:111::2/128`,
 MTU 1500) and excludes its own package, so downloads keep fusing both links outside the
-tunnel. Other apps' IPv4 TCP connections are terminated in user space by a small TCP relay
+tunnel. Other apps' IPv4 and IPv6 TCP connections are terminated in user space by a small TCP relay
 and relayed through real sockets bound to the chosen Android `Network`; UDP is relayed per
-5-tuple, and DNS sent to the virtual resolver is rewritten to the pinned link's IPv4 DNS
-server (or `1.1.1.1` when Android reports none).
+5-tuple. The virtual resolvers (`10.111.0.53` and `fd00:111::53`) forward DNS to the
+pinned link's DNS server over either family. If Android lists no usable resolver, the
+fallback is `1.1.1.1` or, on IPv6-only links, `2606:4700:4700::1111`.
 
 - **Per-app routing** — Settings → Routing → Choose apps lists apps with launcher entries.
   Search by name or package. **Include only** routes checked apps; **Exclude** lets checked
@@ -151,9 +152,11 @@ server (or `1.1.1.1` when Android reports none).
   lifetime. If the pinned link is disabled, lost,
   loses cellular consent, or exhausts its budget, its flows are torn down (TCP sends a reset;
   UDP expires) and the app's next connection picks a healthy link.
-- **IPv6 and ICMP** — IPv6 packets captured by the tunnel are answered with an immediate
-  ICMPv6 "administratively prohibited" unreachable so apps fall back to IPv4. ICMP and
-  fragmented IPv4 packets are dropped rather than relayed.
+- **Dual-stack routing** — Android's default routes determine which policy-approved
+  links can carry a new connection or setup retry. In BOOST, an IPv4-only fixed link
+  still keeps cellular on standby. If no approved IPv6 route exists, new IPv6 TCP and
+  UDP flows receive an ICMPv6 unreachable so the app can try IPv4. NetFusion does not
+  translate IPv6-only destinations to IPv4.
 - **Lifecycle** — starting requires the disclosure dialog and Android's `VpnService.prepare`
   consent. The Settings switch shows a Starting state, and a foreground `specialUse`
   notification updates live as eligible links, cellular consent, BOOST standby, or the daily
@@ -228,7 +231,7 @@ split across both links, and there is no remote relay of any kind.
   midnight. Active downloads can flush sooner. Reset counters from Links or Settings.
 - **Idle VPN flows** — TCP and UDP writers block until data arrives or the flow closes.
   UDP receivers use the remaining 60-second idle window instead of polling twice a second.
-  The relay builds TCP and UDP replies directly in the final IPv4 packet buffer. Each flow
+  The relay builds TCP and UDP replies directly in the final IP packet buffer. Each flow
   still uses dedicated threads. Battery and memory savings have not been measured on Android.
 
 ## Browser and session handoff
@@ -274,7 +277,7 @@ links, with the warning described above. Privacy policy:
 
 ```
 app/                 Compose UI, navigation, foreground DownloadService, BootReceiver,
-                     FusionVpnService and the local `vpn` relay (IPv4/TCP/UDP packet
+                     FusionVpnService and the local `vpn` relay (dual-stack TCP/UDP packet
                      codec, RoutingPolicy, TcpFlow, UdpFlow, VpnForwarder), AppContainer,
                      DocumentProxyProvider, WebView browser, submission state machine
 core/model/          DownloadTask, Chunk, LinkSnapshot, EngineState, lifecycle, pause reasons
@@ -344,7 +347,7 @@ Verified on a Pixel 7 API 34 emulator:
 
 Automated checks at v1.0.3 (plus the Phase 2.1–2.5 additions on `main`):
 
-- 130 JUnit tests across 17 test suites (app 30, core/download 77, core/model 15, core/net
+- 136 JUnit tests across 17 test suites (app 36, core/download 77, core/model 15, core/net
   8), run for both debug and release variants. Coverage includes chunk planning and split
   candidates, `Content-Range` parsing, probe behaviour (range support, 200 fallback, gzip
   rejection, 416, header parsing), journal round-trips and split restoration, chunk merge and
@@ -354,8 +357,8 @@ Automated checks at v1.0.3 (plus the Phase 2.1–2.5 additions on `main`):
   counters, interrupted-task restore), parallel slot scheduling (concurrent transfers,
   three-slot limit, independent pause, shared global cap), submission state machine,
   download lifecycle (including boot-resume candidacy), Settings persistence, storage-folder
-  labels, and Fusion Routing (IPv4/TCP/UDP packet parse/build and checksums, MSS options,
-  IPv6 unreachable rejection, BOOST/ALWAYS/consent/budget link policy, notification status
+  labels, and Fusion Routing (IPv4 and IPv6 TCP/UDP parsing and checksums, MSS options,
+  IPv6 fallback, virtual DNS, BOOST/ALWAYS/consent/budget link policy, notification status
   text for standby/budget/consent states, reset when no link is usable or a pinned link is
   lost, adaptive weighting, timeout recovery, stale samples, shared connect deadlines,
   withdrawn backups, idle UDP expiry, writer shutdown, and loopback TCP/UDP relay and setup failover).
@@ -379,13 +382,12 @@ built but have not been exercised on hardware).
 
 ## Known limitations and roadmap
 
-- **Fusion Routing (Beta)** — an optional local VPN in Settings. It captures IPv4 TCP and
+- **Fusion Routing (Beta)** — an optional local VPN in Settings. It captures IPv4 and IPv6 TCP and
   UDP according to the saved app selection. Apps without launcher entries cannot be
-  selected individually. IPv6
-  is rejected with an immediate unreachable reply so apps fall back to IPv4; ICMP ping and
-  fragmented IPv4 packets are not relayed. Each flow is pinned to one link (no single-stream
+  selected individually. ICMP ping, fragmented packets and IPv6 extension headers are
+  unsupported. Each flow is pinned to one link (no single-stream
   bonding), and flows on a lost or disabled link are reset so the app reconnects on a healthy
-  link. IPv4 DNS is proxied through the pinned link; apps that hard-code their own DNS server
+  link. Virtual DNS is proxied through the pinned link; apps that hard-code their own DNS server
   bypass the virtual resolver but still travel over the tunnel. Routing does not start at
   boot and is turned off whenever Android revokes VPN permission.
 - **Custom folder support depends on the provider** — a chosen folder must expose seekable
@@ -410,9 +412,10 @@ built but have not been exercised on hardware).
 
 ### Phase 3 priorities
 
-Per-app routing, live per-link statistics, adaptive link selection, setup failover and
-idle worker and packet allocation improvements are implemented on `main`. Native IPv6
-forwarding is next. Android device and emulator verification remains pending.
+Per-app routing, live per-link statistics, adaptive link selection, setup failover,
+idle worker and packet allocation improvements, and dual-stack forwarding are implemented
+on `main`. Next: prepare the signed `v1.1.0` release. Android device and emulator
+verification remains pending.
 
 ## License
 

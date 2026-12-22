@@ -2,6 +2,7 @@ package com.dzynova.netfusion.net
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -22,6 +23,8 @@ import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
@@ -36,7 +39,7 @@ import java.io.IOException
  *  2. dns = a resolver that asks this network (otherwise lookups leak to the default link)
  *  3. proxy = NO_PROXY (otherwise the system proxy re-routes the request)
  */
-class AvailableLink(
+data class AvailableLink(
     val id: String,
     val label: String,
     val transport: Transport,
@@ -46,8 +49,14 @@ class AvailableLink(
     val downKbps: Int,
     val upKbps: Int,
     val client: OkHttpClient,
+    val properties: LinkProperties? = null,
 ) {
     val isCellular: Boolean get() = transport == Transport.CELLULAR
+    // Wait for Android's route snapshot before choosing a relay or upstream resolver.
+    val hasIpv4 = properties?.routes?.any { it.isDefaultRoute && it.destination.address is Inet4Address } == true
+    val hasIpv6 = properties != null &&
+        properties.routes.any { it.isDefaultRoute && it.destination.address is Inet6Address } &&
+        properties.linkAddresses.any { it.address is Inet6Address && !it.address.isLinkLocalAddress }
 }
 
 private class NetworkDns(private val network: Network) : Dns {
@@ -255,11 +264,21 @@ class LinkProvider(
                 publish(id, label, transport, network, caps)
 
             override fun onLost(network: Network) = remove(id, network)
+
+            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) =
+                updateProperties(id, network, properties)
         }
 
         passiveCallbacks[id] = callback
         runCatching { cm.registerNetworkCallback(request, callback) }
             .onFailure { if (id == LinkIds.WIFI) _error.value = "Could not observe Wi-Fi networks." }
+    }
+
+    private fun updateProperties(id: String, network: Network, properties: LinkProperties) {
+        _links.update { current ->
+            val link = current[id]
+            if (link?.network != network) current else current + (id to link.copy(properties = properties))
+        }
     }
 
     private fun publish(
@@ -283,6 +302,7 @@ class LinkProvider(
             downKbps = capabilities.linkDownstreamBandwidthKbps.coerceAtLeast(0),
             upKbps = capabilities.linkUpstreamBandwidthKbps.coerceAtLeast(0),
             client = client,
+            properties = _links.value[id]?.takeIf { it.network == network }?.properties,
         )
         _links.update { it + (id to link) }
         if (id == LinkIds.CELLULAR) _error.value = null
@@ -343,6 +363,9 @@ class LinkProvider(
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
                 publish(LinkIds.CELLULAR, "Mobile data", Transport.CELLULAR, network, caps)
+
+            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) =
+                updateProperties(LinkIds.CELLULAR, network, properties)
 
             override fun onLost(network: Network) {
                 _links.update { it - LinkIds.CELLULAR }

@@ -419,14 +419,14 @@ fun SettingsScreen(
                 "recent TCP setup times and timeouts to choose links for new TCP and UDP " +
                 "connections. Turn it off for even rotation. Per-link and " +
                 "global speed caps, the daily mobile budget, and today's counters apply to " +
-                "relayed traffic too.\n\n" +
+                "relayed traffic too. IPv4 and IPv6 are supported. If no eligible link has " +
+                "IPv6, apps can try IPv4.\n\n" +
                 "What it will not do:\n" +
                 "• split one TCP or QUIC stream across both links\n" +
                 "• route through a relay or server of any kind\n" +
                 "• run without your explicit VPN permission\n" +
                 "• turn on automatically at boot\n" +
-                "• relay IPv6, ICMP ping, or fragmented IPv4 packets (IPv6 gets an immediate " +
-                "unreachable reply so apps fall back to IPv4)\n\n" +
+                "• relay ping, fragmented packets or IPv6 extension headers\n\n" +
                 "NetFusion's own downloads are excluded and keep fusing both links.",
             confirm = "Got it",
             onDismiss = { showRoutingInfo = false },

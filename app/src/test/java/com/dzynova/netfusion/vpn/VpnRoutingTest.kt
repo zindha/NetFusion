@@ -83,7 +83,7 @@ class VpnRoutingTest {
                     return true
                 }
             }
-            val flow = UdpFlow(FlowKey(clientIp, 42100, loopback, server.localPort, IpPacket.PROTOCOL_UDP),
+            val flow = UdpFlow(FlowKey(IpPacket.toInet4(clientIp), 42100, IpPacket.toInet4(loopback), server.localPort, IpPacket.PROTOCOL_UDP),
                 QueueSink(), LoopbackLink(), gate, { 1 }, { finished.countDown() }, idleTimeoutMs = 500)
             try {
                 assertTrue(flow.start())
@@ -116,7 +116,7 @@ class VpnRoutingTest {
     }
 
     @Test
-    fun `ipv6 packets receive an icmpv6 administratively prohibited reply`() {
+    fun `ipv6 rejection quotes the full invoking header and transport`() {
         val source = ByteArray(16) { (it + 1).toByte() }
         val destination = ByteArray(16) { (it + 17).toByte() }
         val original = ByteArray(40 + 8)
@@ -132,7 +132,7 @@ class VpnRoutingTest {
         assertEquals(58, reply[6].toInt() and 0xFF)
         assertTrue(reply.copyOfRange(8, 24).contentEquals(destination))
         assertTrue(reply.copyOfRange(24, 40).contentEquals(source))
-        assertEquals(40 + 8 + 8, reply.size)
+        assertTrue(original.contentEquals(reply.copyOfRange(48, reply.size)))
         assertEquals(1, reply[40].toInt())
         assertEquals(1, reply[41].toInt())
     }
@@ -249,7 +249,7 @@ class VpnRoutingTest {
     }
 
     @Test
-    fun `tcp syn without a usable link is reset and ipv6 never reaches a flow`() {
+    fun `no eligible link resets ipv4 and returns an ipv6 unreachable`() {
         val sink = QueueSink()
         val forwarder = VpnForwarder(sink, { null }, AlwaysAllowGate)
         val syn = IpPacket.buildTcp(
@@ -274,14 +274,12 @@ class VpnRoutingTest {
         assertEquals(80, segment.sourcePort)
         assertEquals(41000, segment.destinationPort)
 
-        val ipv6 = ByteArray(48)
-        ipv6[0] = 0x60
-        IpPacket.writeU16(ipv6, 4, 8)
-        ipv6[6] = IpPacket.PROTOCOL_TCP.toByte()
+        val ipv6 = IpPacket.buildUdp(client6, peer6, 42000, 443, byteArrayOf(1), 0)
         forwarder.handlePacket(ipv6, ipv6.size)
         val rejected = sink.poll()
         assertNotNull(rejected)
         assertEquals(58, requireNotNull(rejected)[6].toInt() and 0xFF)
+        assertTrue(ipv6.contentEquals(rejected.copyOfRange(48, rejected.size)))
         forwarder.closeAll()
     }
 
@@ -416,9 +414,58 @@ class VpnRoutingTest {
         }
     }
 
-    @Test
-    fun `udp flow relays a real datagram over loopback and rejects after close`() {
-        DatagramSocket(0, InetAddress.getByName("127.0.0.1")).use { server ->
+    private val client6 = InetAddress.getByName("fd00:111::2")
+    private val peer6 = InetAddress.getByName("::1")
+
+    @Test fun `ipv6 transport checksums include all address words and reject corruption`() {
+        val data = byteArrayOf(1, 2, 3)
+        val remote = InetAddress.getByName("2001:db8:ffff:10:2:3:4:5")
+        val udp = IpPacket.buildUdp(client6, remote, 2000, 53, data, 0)
+        val tcp = IpPacket.buildTcp(client6, remote, 2000, 80, 12, 13, TcpFlags.ACK, 4000, data, 0)
+        for (packet in listOf(udp, tcp)) {
+            val pseudo = client6.address + remote.address +
+                byteArrayOf(0, 0, 0, (packet.size - 40).toByte(), 0, 0, 0, packet[6]) + packet.copyOfRange(40, packet.size)
+            assertEquals(0, IpPacket.checksum(pseudo, 0, pseudo.size, 0))
+            assertNull(IpPacket.parseIp(packet, 0, packet.size - 1))
+            packet[24]++
+            assertNull(IpPacket.parseIp(packet))
+        }
+    }
+
+    @Test fun `ipv6 extensions fragments and ping never open sockets`() {
+        val relay = VpnForwarder(QueueSink(), { error("unsupported protocol") }, AlwaysAllowGate)
+        for (next in listOf(0, 43, 44, 58, 60)) {
+            val packet = IpPacket.buildUdp(client6, peer6, 1234, 53, byteArrayOf(1), 0)
+            packet[6] = next.toByte()
+            relay.handlePacket(packet, packet.size)
+        }
+    }
+
+    @Test fun `ipv4 only links cannot carry native ipv6 but can proxy virtual dns`() {
+        val link = RouteFamilies(ipv4 = true, ipv6 = false)
+        val key = FlowKey(client6, 3000, peer6, 443, 6)
+        assertFalse(link.supports(key))
+        assertTrue(link.supports(key.copy(destination = VpnConstants.DNS6, destinationPort = 53)))
+        val dns4 = InetAddress.getByName("192.0.2.53")
+        val dns6 = InetAddress.getByName("2001:db8::53")
+        assertEquals(dns4, link.resolver(listOf(dns6, dns4), true))
+        assertEquals(dns6, RouteFamilies(true, true).resolver(listOf(dns4, dns6), true))
+        assertEquals(dns6, RouteFamilies(false, true).resolver(listOf(dns4, dns6), false))
+    }
+
+    @Test fun `virtual ipv6 DNS uses the selected resolver only on port 53`() {
+        val dns = InetAddress.getByName("fd00:111::53")
+        val key = FlowKey(client6, 3000, dns, 53, 17)
+        val link = LoopbackLink()
+        assertEquals(link.upstreamDns(), key.target(link))
+        assertEquals(dns, key.copy(destinationPort = 443).target(link))
+    }
+
+    @Test fun `ipv6 udp loopback uses the backup and preserves addresses`() = udpEcho(client6, peer6)
+    @Test fun `ipv4 udp loopback`() = udpEcho(IpPacket.toInet4(clientIp), IpPacket.toInet4(loopback))
+
+    private fun udpEcho(clientIp: InetAddress, loopback: InetAddress) {
+        DatagramSocket(0, loopback).use { server ->
             server.soTimeout = 5000
             val echo = thread(name = "udp-echo") {
                 val buffer = ByteArray(1024)
@@ -430,7 +477,7 @@ class VpnRoutingTest {
             val sink = QueueSink()
             val link = LoopbackLink()
             val gate = RecordingGate()
-            val forwarder = VpnForwarder(sink, { link }, gate)
+            val forwarder = VpnForwarder(sink, { if (it.destination == peer6) BrokenLink() else link }, gate) { link }
             val destinationPort = server.localPort
             val request = IpPacket.buildUdp(
                 source = clientIp,
@@ -443,6 +490,9 @@ class VpnRoutingTest {
             forwarder.handlePacket(request, request.size)
             val reply = sink.poll(5000)
             assertNotNull("Expected a UDP reply", reply)
+            val header = requireNotNull(IpPacket.parseIp(requireNotNull(reply)))
+            assertEquals(clientIp, header.destination)
+            assertEquals(loopback, header.source)
             val datagram = requireNotNull(IpPacket.parseUdp(requireNotNull(reply)))
             assertEquals("ping", String(datagram.payload))
             gate.assertRoundTrip()
@@ -453,9 +503,11 @@ class VpnRoutingTest {
         }
     }
 
-    @Test
-    fun `tcp flow relays request and response over loopback`() {
-        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+    @Test fun `ipv6 tcp loopback handshake data accounting and fin`() = tcpEcho(client6, peer6)
+    @Test fun `ipv4 tcp loopback`() = tcpEcho(IpPacket.toInet4(clientIp), IpPacket.toInet4(loopback))
+
+    private fun tcpEcho(clientIp: InetAddress, loopback: InetAddress) {
+        val server = ServerSocket(0, 1, loopback)
         val serverThread = thread(name = "tcp-echo") {
             runCatching {
                 server.accept().use { socket ->

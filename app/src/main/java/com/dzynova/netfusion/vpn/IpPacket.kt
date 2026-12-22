@@ -1,6 +1,7 @@
 package com.dzynova.netfusion.vpn
 
 import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 
 /** TCP flag bits used by the user-space relay. */
@@ -48,7 +49,15 @@ data class UdpDatagram(
     val payload: ByteArray,
 )
 
-/** IPv4 packet parsing and building, including TCP/UDP checksums, for the local tunnel. */
+data class IpHeader(
+    val source: InetAddress,
+    val destination: InetAddress,
+    val protocol: Int,
+    val start: Int,
+    val transportLength: Int,
+)
+
+/** Dual-stack TCP/UDP packet codec for the local tunnel. */
 object IpPacket {
 
     const val PROTOCOL_TCP = 6
@@ -72,6 +81,50 @@ object IpPacket {
             ttl = data[offset + 8].toInt() and 0xFF,
             headerLength = ihl,
         )
+    }
+
+    fun parseIp(data: ByteArray, offset: Int = 0, length: Int = data.size - offset): IpHeader? {
+        if (offset < 0 || length < 20 || offset > data.size - length) return null
+        if ((data[offset].toInt() ushr 4) != 6) {
+            val ip = parseIpv4(data, offset, length) ?: return null
+            if (ip.moreFragments || ip.fragmentOffset != 0) return null
+            return IpHeader(toInet4(ip.source), toInet4(ip.destination), ip.protocol,
+                offset + ip.headerLength, readU16(data, offset + 2) - ip.headerLength)
+        }
+        if (length < 40) return null
+        val size = readU16(data, offset + 4)
+        val protocol = data[offset + 6].toInt() and 0xff
+        val start = offset + 40
+        if (size > length - 40) return null
+        when (protocol) {
+            PROTOCOL_TCP -> if (size < 20) return null
+            PROTOCOL_UDP -> if (size < 8 || readU16(data, start + 4) != size || readU16(data, start + 6) == 0) return null
+            else -> return null // No extension header traversal or reassembly.
+        }
+        if (transportChecksum(data, start, size, protocol, true) != 0) return null
+        // getByAddress normalizes IPv4-mapped addresses to Inet4Address. Never relay those as IPv6.
+        val source = InetAddress.getByAddress(data.copyOfRange(offset + 8, offset + 24)) as? Inet6Address ?: return null
+        val destination = InetAddress.getByAddress(data.copyOfRange(offset + 24, start)) as? Inet6Address ?: return null
+        if (source.isAnyLocalAddress || source.isMulticastAddress || destination.isAnyLocalAddress ||
+            destination.isMulticastAddress || destination.isLinkLocalAddress) return null
+        return IpHeader(source, destination, protocol, start, size)
+    }
+
+    private fun allocatePacket(
+        source: InetAddress, destination: InetAddress, protocol: Int, identification: Int, size: Int,
+    ): ByteArray {
+        if (source is Inet4Address) {
+            return allocateIpv4(inet4ToInt(source), inet4ToInt(destination), protocol, identification, size)
+        }
+        require(destination is Inet6Address && size <= 65535)
+        val packet = ByteArray(40 + size)
+        packet[0] = 0x60
+        writeU16(packet, 4, size)
+        packet[6] = protocol.toByte()
+        packet[7] = 64
+        source.address.copyInto(packet, 8)
+        destination.address.copyInto(packet, 24)
+        return packet
     }
 
     private fun allocateIpv4(
@@ -100,11 +153,13 @@ object IpPacket {
     }
 
     fun parseTcp(data: ByteArray, offset: Int = 0, length: Int = data.size - offset): TcpSegment? {
-        val ip = parseIpv4(data, offset, length) ?: return null
+        return parseTcp(data, parseIp(data, offset, length) ?: return null)
+    }
+
+    internal fun parseTcp(data: ByteArray, ip: IpHeader): TcpSegment? {
         if (ip.protocol != PROTOCOL_TCP) return null
-        val totalLength = readU16(data, offset + 2)
-        val start = offset + ip.headerLength
-        val tcpLength = totalLength - ip.headerLength
+        val start = ip.start
+        val tcpLength = ip.transportLength
         if (tcpLength < 20) return null
         val dataOffset = ((data[start + 12].toInt() ushr 4) and 0x0F) * 4
         if (dataOffset < 20 || dataOffset > tcpLength) return null
@@ -141,8 +196,14 @@ object IpPacket {
     }
 
     fun buildTcp(
-        source: Int,
-        destination: Int,
+        source: Int, destination: Int, sourcePort: Int, destinationPort: Int, sequence: Long,
+        acknowledgement: Long, flags: Int, window: Int, payload: ByteArray, identification: Int, mss: Int? = null,
+    ) = buildTcp(toInet4(source), toInet4(destination), sourcePort, destinationPort, sequence,
+        acknowledgement, flags, window, payload, identification, mss)
+
+    fun buildTcp(
+        source: InetAddress,
+        destination: InetAddress,
         sourcePort: Int,
         destinationPort: Int,
         sequence: Long,
@@ -156,8 +217,8 @@ object IpPacket {
         val synMss = mss?.takeIf { (flags and TcpFlags.SYN) != 0 }
         val tcpHeaderLength = if (synMss == null) 20 else 24
         val tcpLength = tcpHeaderLength + payload.size
-        val packet = allocateIpv4(source, destination, PROTOCOL_TCP, identification, tcpLength)
-        val start = 20
+        val packet = allocatePacket(source, destination, PROTOCOL_TCP, identification, tcpLength)
+        val start = packet.size - tcpLength
         writeU16(packet, start, sourcePort)
         writeU16(packet, start + 2, destinationPort)
         writeU32(packet, start + 4, sequence)
@@ -171,16 +232,18 @@ object IpPacket {
             writeU16(packet, start + 22, synMss)
         }
         System.arraycopy(payload, 0, packet, start + tcpHeaderLength, payload.size)
-        writeU16(packet, start + 16, transportChecksum(source, destination, PROTOCOL_TCP, packet, start, tcpLength))
+        writeU16(packet, start + 16, transportChecksum(packet, start, tcpLength, PROTOCOL_TCP, source is Inet6Address))
         return packet
     }
 
     fun parseUdp(data: ByteArray, offset: Int = 0, length: Int = data.size - offset): UdpDatagram? {
-        val ip = parseIpv4(data, offset, length) ?: return null
+        return parseUdp(data, parseIp(data, offset, length) ?: return null)
+    }
+
+    internal fun parseUdp(data: ByteArray, ip: IpHeader): UdpDatagram? {
         if (ip.protocol != PROTOCOL_UDP) return null
-        val totalLength = readU16(data, offset + 2)
-        val start = offset + ip.headerLength
-        val udpLength = totalLength - ip.headerLength
+        val start = ip.start
+        val udpLength = ip.transportLength
         if (udpLength < 8) return null
         val declaredLength = readU16(data, start + 4)
         if (declaredLength < 8 || declaredLength > udpLength) return null
@@ -193,8 +256,13 @@ object IpPacket {
     }
 
     fun buildUdp(
-        source: Int,
-        destination: Int,
+        source: Int, destination: Int, sourcePort: Int, destinationPort: Int, payload: ByteArray,
+        identification: Int, payloadLength: Int = payload.size,
+    ) = buildUdp(toInet4(source), toInet4(destination), sourcePort, destinationPort, payload, identification, payloadLength)
+
+    fun buildUdp(
+        source: InetAddress,
+        destination: InetAddress,
         sourcePort: Int,
         destinationPort: Int,
         payload: ByteArray,
@@ -203,29 +271,32 @@ object IpPacket {
     ): ByteArray {
         require(payloadLength in 0..payload.size)
         val udpLength = 8 + payloadLength
-        val packet = allocateIpv4(source, destination, PROTOCOL_UDP, identification, udpLength)
-        val start = 20
+        val packet = allocatePacket(source, destination, PROTOCOL_UDP, identification, udpLength)
+        val start = packet.size - udpLength
         writeU16(packet, start, sourcePort)
         writeU16(packet, start + 2, destinationPort)
         writeU16(packet, start + 4, udpLength)
         System.arraycopy(payload, 0, packet, start + 8, payloadLength)
-        var sum = transportChecksum(source, destination, PROTOCOL_UDP, packet, start, udpLength)
+        var sum = transportChecksum(packet, start, udpLength, PROTOCOL_UDP, source is Inet6Address)
         if (sum == 0) sum = 0xFFFF
         writeU16(packet, start + 6, sum)
         return packet
     }
 
     private fun transportChecksum(
-        source: Int,
-        destination: Int,
-        protocol: Int,
         segment: ByteArray,
         offset: Int,
         length: Int,
+        protocol: Int,
+        ipv6: Boolean,
     ): Int {
-        // Seed the checksum with the six IPv4 pseudo-header words, without copying data.
-        val initial = (source ushr 16) + (source and 0xFFFF) +
-            (destination ushr 16) + (destination and 0xFFFF) + protocol + length
+        // Both emitted headers and accepted IPv6 headers end with the address pair.
+        var initial = protocol + length
+        var pos = offset - if (ipv6) 32 else 8
+        while (pos < offset) {
+            initial += readU16(segment, pos)
+            pos += 2
+        }
         return checksum(segment, offset, length, initial)
     }
 
@@ -299,15 +370,11 @@ object IpPacket {
     fun addressOf(text: String): Int = inet4ToInt(InetAddress.getByName(text))
 }
 
-/**
- * Captures IPv6 packets and immediately answers them with ICMPv6 Destination Unreachable
- * (administratively prohibited), so apps fall back to IPv4 instead of timing out on a
- * tunnel that only relays IPv4.
- */
+/** Signal an unavailable policy-approved route, quoting the invoking packet (RFC 4443). */
 object Ipv6Reject {
     private const val HEADER_LENGTH = 40
     private const val ICMPV6_NEXT_HEADER = 58
-    private const val MAX_ORIGINAL_BYTES = 1500 - HEADER_LENGTH - 8
+    private const val MAX_ORIGINAL_BYTES = 1280 - HEADER_LENGTH - 8
 
     fun unreachable(packet: ByteArray, offset: Int = 0, length: Int = packet.size - offset): ByteArray? {
         if (length < HEADER_LENGTH || offset < 0 || offset + length > packet.size) return null
@@ -316,12 +383,12 @@ object Ipv6Reject {
         val nextHeader = packet[offset + 6].toInt() and 0xFF
         if (nextHeader == ICMPV6_NEXT_HEADER) return null
         val originalLength = (HEADER_LENGTH + payloadLength).coerceAtMost(length)
-        val quotedLength = (originalLength - HEADER_LENGTH).coerceAtMost(MAX_ORIGINAL_BYTES)
+        val quotedLength = originalLength.coerceAtMost(MAX_ORIGINAL_BYTES)
         val icmpLength = 8 + quotedLength
         val icmp = ByteArray(icmpLength)
         icmp[0] = 1 // Destination Unreachable
         icmp[1] = 1 // Communication with destination administratively prohibited
-        System.arraycopy(packet, offset + HEADER_LENGTH, icmp, 8, quotedLength)
+        System.arraycopy(packet, offset, icmp, 8, quotedLength)
 
         val source = packet.copyOfRange(offset + 8, offset + 24)
         val destination = packet.copyOfRange(offset + 24, offset + 40)

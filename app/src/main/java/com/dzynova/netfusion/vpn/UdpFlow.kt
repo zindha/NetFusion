@@ -36,8 +36,7 @@ class UdpFlow(
     fun start(): Boolean {
         return try {
             link.bind(socket)
-            val target = destination()
-            socket.connect(InetSocketAddress(target.first, target.second))
+            socket.connect(InetSocketAddress(key.target(link), key.destinationPort))
             socket.soTimeout = idleTimeoutMs
             startThreads()
             true
@@ -58,15 +57,6 @@ class UdpFlow(
         if (payload.isEmpty() || payload.size > MAX_PAYLOAD) return
         lastActive = System.nanoTime()
         queue.offer(payload)
-    }
-
-    private fun destination(): Pair<java.net.InetAddress, Int> {
-        if (key.destination == VpnConstants.VIRTUAL_DNS_ADDRESS &&
-            key.destinationPort == VpnConstants.DNS_PORT
-        ) {
-            return link.upstreamDns() to VpnConstants.DNS_PORT
-        }
-        return IpPacket.toInet4(key.destination) to key.destinationPort
     }
 
     private fun startThreads() {
