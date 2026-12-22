@@ -1,16 +1,41 @@
-# NetFusion
+<p align="center">
+  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="112" height="112" alt="NetFusion logo">
+</p>
 
-An Android download manager that splits one file across Wi-Fi and mobile data at the same
-time. No account, no backend, no relay — every byte travels directly between the phone and
-the host that serves the file.
+<h1 align="center">NetFusion</h1>
+
+<p align="center">
+  <strong>Download one file over Wi-Fi and mobile data at the same time.</strong><br>
+  Direct connections to the file host. No account or NetFusion server required.
+</p>
+
+<p align="center">
+  <a href="https://github.com/zindha/NetFusion/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/zindha/NetFusion?style=flat-square&amp;logo=github&amp;label=Stars&amp;color=0969DA"></a>
+  <a href="#build"><img alt="Language: Kotlin" src="https://img.shields.io/badge/Language-Kotlin-7045C9?style=flat-square&amp;logo=kotlin&amp;logoColor=white"></a>
+  <a href="#download"><img alt="Platform: Android 8.0 and above" src="https://img.shields.io/badge/Platform-Android%208.0%2B-087E67?style=flat-square&amp;logo=android&amp;logoColor=white"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-43546A?style=flat-square"></a>
+</p>
+
+<p align="center">
+  <a href="#features">Features</a> ·
+  <a href="#screens">Screens</a> ·
+  <a href="#fusion-routing-local-vpn">Fusion Routing</a> ·
+  <a href="#permissions-and-privacy">Privacy</a> ·
+  <a href="#build">Build</a> ·
+  <a href="#known-limitations-and-roadmap">Roadmap</a> ·
+  <a href="#credits">Credits</a>
+</p>
 
 ## Download
 
-Published release: **[v1.1.0](https://github.com/zindha/NetFusion/releases/tag/v1.1.0)**
-(versionCode 5), Android 8.0+ (API 26). [Release notes](docs/releases/v1.1.0.md)
+**[Download NetFusion v1.1.0 for Android](https://github.com/zindha/NetFusion/releases/download/v1.1.0/NetFusion-v1.1.0.apk)** · Signed APK · 3.73 MB · Android 8.0+
 
-- [NetFusion-v1.1.0.apk](https://github.com/zindha/NetFusion/releases/download/v1.1.0/NetFusion-v1.1.0.apk)
-  — signed minified release APK (3,725,007 bytes). Install directly on a device.
+[GitHub release](https://github.com/zindha/NetFusion/releases/tag/v1.1.0) · [What's new](docs/releases/v1.1.0.md)
+
+<details>
+<summary>Verify the APK and signing certificate</summary>
+
+Version code **5** · Minimum API **26** · File size **3,725,007 bytes**
 
 SHA-256 checksum of the published APK:
 
@@ -21,10 +46,27 @@ e2c08118d9ad6423d5bcd92f4bb8a5a6dd3d061fd9848f5427a556aee182193f  NetFusion-v1.1
 Release signing certificate SHA-256:
 `C7:65:2F:0D:79:ED:B6:68:F1:69:77:1B:BD:C6:B0:5C:6B:36:FC:06:55:95:A0:5D:95:16:B2:F4:B9:25:2A:89`
 
-## What it does
+</details>
 
-- Paste or share a direct `http(s)` file link (share sheet, the add sheet, or the in-app
-  browser intercepting a file download).
+## Features
+
+| | What you can do |
+| :--- | :--- |
+| **Multi-link downloads** | Use Wi-Fi and mobile data together when the file host supports range requests. |
+| **Transfer queue** | Download up to three files at once and pause or resume each independently. |
+| **Data controls** | Set a daily mobile budget and speed limits for individual links or all transfers. |
+| **Live statistics** | See upload and download rates, daily usage and each link's share of a transfer. |
+| **Fusion Routing · Beta** | Choose which apps use the local VPN. Each IPv4 or IPv6 connection stays on one link. |
+
+### Start a download
+
+1. Paste a direct file link, share it to NetFusion, or open it in the built-in browser.
+2. In **Links**, enable the networks you want to use. Mobile data requires your consent.
+3. Follow the transfer in **Downloads**. To change where new files go, open **Settings → Data → Downloads folder**.
+
+<details>
+<summary>How NetFusion splits, schedules and saves files</summary>
+
 - NetFusion probes the URL with a `Range: bytes=0-0` request, learns the real size, and
   cuts the file into chunks: 1 MB up to 16 MB, 4 MB up to 256 MB, 8 MB above that.
 - Each active transfer uses per-link workers pulling from a shared chunk queue, so a
@@ -43,12 +85,12 @@ Release signing certificate SHA-256:
   Framework) can select another destination on Android 8+. New downloads then save directly
   in that folder using the app's persisted read/write grant; existing files stay where they
   are, the grant can be reset to the default at any time, and no storage permission is added.
-- Optional **Fusion Routing** in Settings → Routing routes other apps' IPv4 and IPv6 TCP and UDP
-  connections through the links enabled in NetFusion. It is a local-only `VpnService`: no
-  relay or server is involved, NetFusion's own downloads are excluded from the tunnel, and
-  routing is off by default. Android's VPN consent prompt is shown the first time it is
-  switched on; a foreground `specialUse` notification with a **Stop** action shows while it
-  runs. It never starts automatically at boot.
+
+</details>
+
+**Fusion Routing** is optional and off by default. Enable it in **Settings → Routing** and
+approve Android's VPN prompt. NetFusion's own downloads stay outside the tunnel. You can
+stop routing from the foreground notification. It never starts automatically at boot.
 
 ## Screens
 
@@ -403,8 +445,6 @@ built but have not been exercised on hardware).
   directions. Transport overhead, buffering and retransmissions can make carrier totals differ.
 - **Android 8–9 storage** uses the app-specific directory because the shared Downloads folder
   is not writable there without legacy storage permissions.
-- **Non-blocking build notices** — the 16 lint warnings and the R8 Kotlin-metadata warnings
-  remain; dependencies have not been broadly upgraded.
 
 ### Phase 3 priorities
 
@@ -412,6 +452,10 @@ Per-app routing, live per-link statistics, adaptive link selection, setup failov
 idle worker and packet allocation improvements, and dual-stack forwarding are implemented
 in v1.1.0. The signed APK is published. Android device and emulator verification
 remains pending.
+
+## Credits
+
+Special thanks to the **Plexo team** for inspiring NetFusion.
 
 ## License
 
