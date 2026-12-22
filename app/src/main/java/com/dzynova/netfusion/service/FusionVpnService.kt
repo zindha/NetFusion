@@ -177,7 +177,9 @@ class FusionVpnService : VpnService() {
             }
         }
         val gate = ServiceTrafficGate(container)
-        val newForwarder = VpnForwarder(sink, ::selectLink, gate)
+        val newForwarder = VpnForwarder(sink, { selectLink() }, gate) { failed ->
+            selectLink((failed as ServiceLink).available.network.networkHandle)
+        }
         synchronized(lock) {
             if (stopping) {
                 runCatching { descriptor.close() }
@@ -232,7 +234,8 @@ class FusionVpnService : VpnService() {
         }
     }
 
-    private fun selectLink(): OutboundLink? {
+    private fun selectLink(excludeHandle: Long? = null): OutboundLink? {
+        if (stopping) return null
         val live = container.links.links.value
         val settingsNow = container.settings.settings.value
         val candidates = live.values
@@ -244,7 +247,13 @@ class FusionVpnService : VpnService() {
             container.ledger.bytesToday(LinkIds.CELLULAR),
         )
         val networks = allowed.mapNotNull { live[it.id] }.associateBy { it.network.networkHandle }
-        val handle = selector.choose(networks.keys.toList(), settingsNow.adaptiveRouting) ?: return null
+        // Exclude only after policy filtering: a failed destination must not override BOOST.
+        // Looking up a backup must not consume a turn or clear adaptive history.
+        val handle = if (excludeHandle != null) {
+            networks.keys.firstOrNull { it != excludeHandle }
+        } else {
+            selector.choose(networks.keys.toList(), settingsNow.adaptiveRouting)
+        } ?: return null
         return ServiceLink(networks.getValue(handle), applicationContext, selector)
     }
 

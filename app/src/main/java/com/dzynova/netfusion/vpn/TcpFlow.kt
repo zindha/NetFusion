@@ -22,15 +22,23 @@ data class FlowKey(
     val protocol: Int,
 )
 
+// Socket.connect treats zero as unlimited, so signal an exhausted deadline separately.
+internal fun connectTimeoutMs(elapsedMs: Long, hasBackup: Boolean): Int? {
+    val remaining = 15_000L - elapsedMs
+    if (remaining <= 0) return null
+    return if (hasBackup) minOf(5_000L, remaining).toInt() else remaining.toInt()
+}
+
 /**
  * One user-space TCP connection between an app on the TUN interface and a real socket
- * bound to the chosen link. The flow is pinned to [link] for its lifetime; if that link
+ * bound to the chosen link. The flow stays pinned after SYN-ACK; if that link
  * disappears the connection is reset and the app reconnects on a healthy link.
  */
 class TcpFlow(
     val key: FlowKey,
     private val sink: PacketSink,
-    val link: OutboundLink,
+    link: OutboundLink,
+    private val alternate: (OutboundLink) -> OutboundLink?,
     private val gate: TrafficGate,
     private val clientIsn: Long,
     private val clientWindow: Int,
@@ -39,6 +47,7 @@ class TcpFlow(
     private val onClosed: (TcpFlow) -> Unit,
     serverIsn: Long = SecureRandom().nextLong() and MASK,
 ) {
+    @Volatile private var link = link
     private val lock = ReentrantLock()
     private val condition = lock.newCondition()
     private val closed = AtomicBoolean(false)
@@ -70,8 +79,15 @@ class TcpFlow(
 
     fun close() = finish(sendRst = false)
 
-    /** Resets the app-side connection, used when the pinned link is lost. */
-    fun reset() = finish(sendRst = true)
+    fun dropIfUnusable(isUsable: (OutboundLink) -> Boolean) {
+        val current = link
+        if (isUsable(current)) return
+        lock.withLock {
+            if (closed.get() || link !== current) return
+            // Interrupt a pending connect so its worker can still try a fresh link.
+            if (established) finish(sendRst = true) else runCatching { socket?.close() }
+        }
+    }
 
     fun onPacket(segment: TcpSegment) {
         lock.withLock {
@@ -135,31 +151,57 @@ class TcpFlow(
         }
     }
 
+    private fun connect(): Socket? {
+        val start = System.nanoTime()
+        var candidate = link
+        for (attempt in 0..1) {
+            val active = lock.withLock {
+                if (closed.get()) return null
+                link = candidate
+                Socket().also { socket = it }
+            }
+            try {
+                if (!gate.usable(candidate)) throw IOException("Link unavailable")
+                val hasBackup = attempt == 0 && alternate(candidate) != null
+                val target = destination()
+                candidate.bind(active)
+                active.tcpNoDelay = true
+                val address = InetSocketAddress(target.first, target.second)
+                val started = System.nanoTime()
+                val timeout = connectTimeoutMs(TimeUnit.NANOSECONDS.toMillis(started - start), hasBackup)
+                    ?: throw IOException("Connect deadline expired")
+                try {
+                    active.connect(address, timeout)
+                } catch (failure: SocketTimeoutException) {
+                    if (!closed.get()) candidate.reportConnect(null)
+                    throw failure
+                }
+                val duration = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                lock.withLock {
+                    if (closed.get()) return null
+                    if (active.isClosed || !gate.usable(candidate)) throw IOException("Link lost during setup")
+                    candidate.reportConnect(duration)
+                    established = true
+                    sendSynAckLocked()
+                }
+                return active
+            } catch (failure: IOException) {
+                runCatching { active.close() }
+                if (closed.get()) return null
+                if (established || attempt != 0 || System.nanoTime() - start >= TimeUnit.SECONDS.toNanos(15)) {
+                    throw failure
+                }
+                candidate = alternate(candidate) ?: throw failure
+            }
+        }
+        return null
+    }
+
     private fun run() {
         try {
-            val target = destination()
-            val active = Socket()
-            socket = active
-            link.bind(active)
-            active.tcpNoDelay = true
-            val address = InetSocketAddress(target.first, target.second)
-            val started = System.nanoTime()
-            try {
-                active.connect(address, CONNECT_TIMEOUT_MS)
-            } catch (timeout: SocketTimeoutException) {
-                if (!closed.get()) link.reportConnect(null)
-                throw timeout
-            }
-            if (closed.get()) return
-            link.reportConnect(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started))
-
+            val active = connect() ?: return
             val output = active.getOutputStream()
             val input = active.getInputStream()
-            lock.withLock {
-                if (closed.get()) return
-                established = true
-                sendSynAckLocked()
-            }
             startWriter(output)
 
             val buffer = ByteArray(mss)
@@ -195,6 +237,8 @@ class TcpFlow(
             }
         } catch (_: IOException) {
             if (!closed.get()) finish(sendRst = true)
+        } catch (_: SecurityException) {
+            finish(sendRst = true)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             finish(sendRst = false)
@@ -491,7 +535,6 @@ class TcpFlow(
         const val DEFAULT_MSS = 536
         const val MIN_MSS = 256
         const val MAX_MSS = 1400
-        const val CONNECT_TIMEOUT_MS = 15_000
         const val RETRANSMIT_NANOS = 1_000_000_000L
         const val FIN_ACK_TIMEOUT_NANOS = 20_000_000_000L
         const val SEND_TIMEOUT_NANOS = 30_000_000_000L

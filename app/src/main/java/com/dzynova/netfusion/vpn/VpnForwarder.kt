@@ -11,13 +11,14 @@ object VpnConstants {
 
 /**
  * Demultiplexes IPv4 packets read from the TUN interface into per-connection flows.
- * TCP and UDP flows each pin one link at creation time. IPv6 receives an immediate
+ * TCP and UDP flows pin one link after socket setup. IPv6 receives an immediate
  * ICMPv6 unreachable reply; ICMP and fragmented IPv4 packets are dropped.
  */
 class VpnForwarder(
     private val sink: PacketSink,
     private val selectLink: () -> OutboundLink?,
     private val trafficGate: TrafficGate,
+    private val alternate: (OutboundLink) -> OutboundLink? = { null },
 ) {
     private val tcpFlows = ConcurrentHashMap<FlowKey, TcpFlow>()
     private val udpFlows = ConcurrentHashMap<FlowKey, UdpFlow>()
@@ -56,11 +57,7 @@ class VpnForwarder(
      * re-runs link selection.
      */
     fun dropUnusableLinks(isUsable: (OutboundLink) -> Boolean) {
-        val staleTcp = tcpFlows.values.filter { !isUsable(it.link) }
-        staleTcp.forEach { flow ->
-            tcpFlows.remove(flow.key, flow)
-            flow.reset()
-        }
+        tcpFlows.values.forEach { it.dropIfUnusable(isUsable) }
         val staleUdp = udpFlows.values.filter { !isUsable(it.link) }
         staleUdp.forEach { flow ->
             udpFlows.remove(flow.key, flow)
@@ -93,6 +90,7 @@ class VpnForwarder(
                 sink = sink,
                 link = link,
                 gate = trafficGate,
+                alternate = alternate,
                 clientIsn = segment.sequence,
                 clientWindow = segment.window,
                 clientMss = segment.mss,
@@ -120,7 +118,15 @@ class VpnForwarder(
             existing.onPacket(datagram.payload)
             return
         }
-        val link = selectLink() ?: return
+        val primary = selectLink() ?: return
+        if (startUdp(key, primary, datagram.payload)) return
+        val backup = alternate(primary) ?: return
+        startUdp(key, backup, datagram.payload)
+    }
+
+    // Only socket setup can be retried. Once queued, delivery is uncertain.
+    private fun startUdp(key: FlowKey, link: OutboundLink, payload: ByteArray): Boolean {
+        if (!trafficGate.usable(link)) return false
         val flow = runCatching {
             UdpFlow(
                 key = key,
@@ -130,13 +136,14 @@ class VpnForwarder(
                 identification = ::nextIdentification,
                 onClosed = { closed -> udpFlows.remove(key, closed) },
             )
-        }.getOrNull() ?: return
+        }.getOrNull() ?: return false
         udpFlows[key] = flow
-        if (flow.start()) {
-            flow.onPacket(datagram.payload)
-        } else {
+        if (!flow.start()) {
             udpFlows.remove(key, flow)
+            return false
         }
+        flow.onPacket(payload)
+        return true
     }
 
     private fun sendReset(key: FlowKey, incoming: TcpSegment) {

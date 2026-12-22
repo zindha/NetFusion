@@ -141,7 +141,13 @@ server (or `1.1.1.1` when Android reports none).
   disk. Selection weights are limited to a 4:1 ratio so slower links still get chances to
   recover. This affects connection counts, not byte shares, and may increase mobile usage
   in ALWAYS mode. With no fresh measurements or with the switch off, selection rotates evenly.
-- **Flow pinning** — each TCP connection or UDP 5-tuple is pinned to one link for its
+- **Setup failover** — if TCP binding or connection setup fails, Fusion Routing checks
+  current policy again and can try one different eligible network. With a backup, the
+  first TCP connect gets up to 5 seconds; both attempts share a 15-second connect budget.
+  A single eligible network gets the full 15 seconds. UDP can retry socket setup once
+  before the first datagram is queued. A failed destination alone never enables mobile
+  fallback in BOOST while a fixed link remains eligible. No app data is replayed.
+- **Flow pinning** — each established TCP connection or UDP 5-tuple is pinned to one link for its
   lifetime. If the pinned link is disabled, lost,
   loses cellular consent, or exhausts its budget, its flows are torn down (TCP sends a reset;
   UDP expires) and the app's next connection picks a healthy link.
@@ -333,7 +339,7 @@ Verified on a Pixel 7 API 34 emulator:
 
 Automated checks at v1.0.3 (plus the Phase 2.1–2.5 additions on `main`):
 
-- 121 JUnit tests across 17 test suites (app 22, core/download 76, core/model 15, core/net
+- 127 JUnit tests across 17 test suites (app 28, core/download 76, core/model 15, core/net
   8), run for both debug and release variants. Coverage includes chunk planning and split
   candidates, `Content-Range` parsing, probe behaviour (range support, 200 fallback, gzip
   rejection, 416, header parsing), journal round-trips and split restoration, chunk merge and
@@ -346,7 +352,8 @@ Automated checks at v1.0.3 (plus the Phase 2.1–2.5 additions on `main`):
   labels, and Fusion Routing (IPv4/TCP/UDP packet parse/build and checksums, MSS options,
   IPv6 unreachable rejection, BOOST/ALWAYS/consent/budget link policy, notification status
   text for standby/budget/consent states, reset when no link is usable or a pinned link is
-  lost, adaptive weighting, timeout recovery, stale samples, and loopback TCP/UDP relay flows).
+  lost, adaptive weighting, timeout recovery, stale samples, shared connect deadlines,
+  withdrawn backups, and loopback TCP/UDP relay and setup failover).
 - Lint: 0 errors and 16 non-blocking warnings per variant (dependency-update notices,
   icon/resource suggestions, backup rules, SDK suggestions, a SAM-instance warning in
   `DownloadService`, and one KTX suggestion).
@@ -398,8 +405,8 @@ built but have not been exercised on hardware).
 
 ### Phase 3 priorities
 
-Per-app routing, live per-link statistics and adaptive link selection are implemented on
-`main`. Planned next: failover improvements, battery and memory optimization,
+Per-app routing, live per-link statistics, adaptive link selection and setup failover are
+implemented on `main`. Planned next: battery and memory optimization,
 then native IPv6 forwarding. Android device and emulator verification remains pending.
 
 ## License

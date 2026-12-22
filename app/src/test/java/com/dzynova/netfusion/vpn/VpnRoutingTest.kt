@@ -244,6 +244,137 @@ class VpnRoutingTest {
     }
 
     @Test
+    fun `tcp attempts share a deadline and never pass an infinite socket timeout`() {
+        assertEquals(15_000, connectTimeoutMs(0, false))
+        assertEquals(5_000, connectTimeoutMs(0, true))
+        assertEquals(9_900, connectTimeoutMs(5_100, false))
+        assertNull(connectTimeoutMs(15_000, false))
+        assertNull(connectTimeoutMs(16_000, true))
+    }
+
+    private class BrokenLink : OutboundLink by LoopbackLink() {
+        override val id = LinkIds.ETHERNET
+        var attempts = 0
+        override fun bind(socket: Socket) {
+            attempts++
+            throw java.net.SocketException("network lost")
+        }
+        override fun bind(socket: DatagramSocket) {
+            attempts++
+            throw java.net.SocketException("network lost")
+        }
+    }
+
+    private fun synFor(port: Int) = IpPacket.buildTcp(
+        source = clientIp, destination = loopback, sourcePort = 45231, destinationPort = port,
+        sequence = 123L, acknowledgement = 0, flags = TcpFlags.SYN, window = 65535,
+        payload = ByteArray(0), identification = 7,
+    )
+
+    @Test
+    fun `failed tcp bind falls back before syn ack and stays on the replacement`() {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val sink = QueueSink()
+            val bad = BrokenLink()
+            val good = LoopbackLink()
+            val relay = VpnForwarder(sink, { bad }, AlwaysAllowGate) { good }
+            try {
+                val syn = synFor(server.localPort)
+                relay.handlePacket(syn, syn.size)
+                val reply = requireNotNull(IpPacket.parseTcp(requireNotNull(sink.poll())))
+                assertTrue(reply.hasSyn && reply.hasAck)
+                assertEquals(1, bad.attempts)
+                assertNotNull(good.connectMs)
+                relay.dropUnusableLinks { it === good }
+                relay.handlePacket(syn, syn.size)
+                assertTrue(requireNotNull(IpPacket.parseTcp(requireNotNull(sink.poll()))).hasSyn)
+                assertEquals(1, bad.attempts)
+            } finally { relay.closeAll() }
+        }
+    }
+
+    @Test
+    fun `link loss during tcp setup interrupts the socket and allows fallback`() {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val binding = LinkedBlockingQueue<Socket>()
+            val resume = java.util.concurrent.CountDownLatch(1)
+            val first = object : OutboundLink by LoopbackLink() {
+                override fun bind(socket: Socket) {
+                    binding.offer(socket)
+                    resume.await(3, TimeUnit.SECONDS)
+                }
+            }
+            val backup = LoopbackLink()
+            val sink = QueueSink()
+            val relay = VpnForwarder(sink, { first }, AlwaysAllowGate) { backup }
+            try {
+                val syn = synFor(server.localPort)
+                relay.handlePacket(syn, syn.size)
+                val socket = requireNotNull(binding.poll(3, TimeUnit.SECONDS))
+                relay.dropUnusableLinks { it !== first }
+                assertTrue(socket.isClosed)
+                resume.countDown()
+                val reply = requireNotNull(IpPacket.parseTcp(requireNotNull(sink.poll())))
+                assertTrue(reply.hasSyn && reply.hasAck)
+                assertNotNull(backup.connectMs)
+            } finally {
+                resume.countDown()
+                relay.closeAll()
+            }
+        }
+    }
+
+    @Test
+    fun `backup withdrawn before retry never gets a socket`() {
+        val sink = QueueSink()
+        val first = BrokenLink()
+        val backup = BrokenLink()
+        val relay = VpnForwarder(sink, { first }, AlwaysAllowGate) {
+            backup.takeIf { first.attempts == 0 }
+        }
+        val syn = synFor(4444)
+        relay.handlePacket(syn, syn.size)
+        assertTrue(requireNotNull(IpPacket.parseTcp(requireNotNull(sink.poll()))).hasRst)
+        assertEquals(1, first.attempts)
+        assertEquals(0, backup.attempts)
+        relay.closeAll()
+    }
+
+    @Test
+    fun `tcp stops after one failed fallback or no eligible alternative`() {
+        for (backup in listOf(null, BrokenLink())) {
+            val sink = QueueSink()
+            val bad = BrokenLink()
+            val relay = VpnForwarder(sink, { bad }, AlwaysAllowGate) { backup }
+            val syn = synFor(4444)
+            relay.handlePacket(syn, syn.size)
+            assertTrue(requireNotNull(IpPacket.parseTcp(requireNotNull(sink.poll()))).hasRst)
+            assertEquals(1, bad.attempts)
+            if (backup != null) assertEquals(1, backup.attempts)
+            relay.closeAll()
+        }
+    }
+
+    @Test
+    fun `udp retries a failed bind before sending the first datagram once`() {
+        DatagramSocket(0, InetAddress.getByName("127.0.0.1")).use { server ->
+            val bad = BrokenLink()
+            val relay = VpnForwarder(QueueSink(), { bad }, AlwaysAllowGate) { LoopbackLink() }
+            try {
+                val packet = IpPacket.buildUdp(clientIp, loopback, 43210, server.localPort, byteArrayOf(42), 3)
+                relay.handlePacket(packet, packet.size)
+                server.soTimeout = 3000
+                val received = DatagramPacket(ByteArray(8), 8)
+                server.receive(received)
+                assertEquals(42, received.data[0].toInt())
+                assertEquals(1, bad.attempts)
+                server.soTimeout = 150
+                assertTrue(runCatching { server.receive(received) }.exceptionOrNull() is java.net.SocketTimeoutException)
+            } finally { relay.closeAll() }
+        }
+    }
+
+    @Test
     fun `udp flow relays a real datagram over loopback and rejects after close`() {
         DatagramSocket(0, InetAddress.getByName("127.0.0.1")).use { server ->
             server.soTimeout = 5000
