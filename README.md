@@ -173,7 +173,10 @@ and relayed through real sockets bound to the chosen Android `Network`; UDP is r
 pinned link's DNS server over either family. If Android lists no usable resolver, the
 fallback is `1.1.1.1` or, on IPv6-only links, `2606:4700:4700::1111`.
 
-- **Per-app routing** — Settings → Routing → Choose apps lists apps with launcher entries.
+- **Per-app routing** — Settings → Routing → Choose apps lists launcher apps by default.
+  On `main` (after v1.1.0), turn on **Show apps without launcher icons** to see other
+  enabled apps Android makes visible to NetFusion. Checked apps stay listed when you
+  turn this option off.
   Search by name or package. **Include only** routes checked apps; **Exclude** lets checked
   apps bypass the tunnel. The default is Exclude with nothing checked, which routes all
   other apps. NetFusion always stays outside. Package names are saved locally and changes
@@ -377,8 +380,8 @@ suffix, so it can sit next to a release install.
 ## Known limitations and roadmap
 
 - **Fusion Routing (Beta)** — an optional local VPN in Settings. It captures IPv4 and IPv6 TCP and
-  UDP according to the saved app selection. Apps without launcher entries cannot be
-  selected individually. ICMP ping, fragmented packets and IPv6 extension headers are
+  UDP according to the saved app selection. Android can hide packages from the picker.
+  The v1.1.0 APK lists only apps with launcher entries. ICMP ping, fragmented packets and IPv6 extension headers are
   unsupported. Each flow is pinned to one link (no single-stream
   bonding), and flows on a lost or disabled link are reset so the app reconnects on a healthy
   link. Virtual DNS is proxied through the pinned link; apps that hard-code their own DNS server

@@ -24,7 +24,23 @@ internal fun RoutingApps.summary(): String = when {
     else -> "All except selected apps (${packages.size})"
 }
 
-private data class AppEntry(val name: String, val id: String)
+internal data class AppEntry(val name: String, val id: String)
+
+internal class RoutingCatalog(self: String, launcher: List<AppEntry>, extra: List<AppEntry>, saved: Set<String>) {
+    private val launcherIds = launcher.mapTo(mutableSetOf()) { it.id }
+    private val available = (launcher + extra).filter { it.id != self }.distinctBy { it.id }
+        .sortedBy { it.name.lowercase() }
+    private val availableIds = available.mapTo(mutableSetOf()) { it.id }
+    private val missing = (saved - self - availableIds).map { AppEntry("Unavailable", it) }
+
+    fun hasAvailableSelection(selected: Set<String>) = selected.any { it in availableIds }
+
+    fun results(showExtra: Boolean, selected: Set<String>, query: String): List<AppEntry> {
+        val term = query.trim()
+        val visible = available.filter { showExtra || it.id in launcherIds || it.id in selected }
+        return (missing + visible).filter { it.name.contains(term, true) || it.id.contains(term, true) }
+    }
+}
 
 @Composable
 internal fun RoutingAppPicker(saved: RoutingApps, running: Boolean, onSave: (RoutingApps) -> Unit) {
@@ -37,23 +53,34 @@ internal fun RoutingAppPicker(saved: RoutingApps, running: Boolean, onSave: (Rou
     if (!open) return
 
     val context = LocalContext.current
-    val apps by produceState<List<AppEntry>?>(null, context) {
+    var showExtra by remember { mutableStateOf(false) }
+    var loadExtra by remember { mutableStateOf(false) }
+    val apps by produceState<RoutingCatalog?>(null, context, loadExtra, saved.packages) {
+        value = null
         value = withContext(Dispatchers.IO) {
             val pm = context.packageManager
             val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             @Suppress("DEPRECATION")
-            pm.queryIntentActivities(intent, 0)
+            val launcher = pm.queryIntentActivities(intent, 0)
                 .distinctBy { it.activityInfo.packageName }
                 .filter { it.activityInfo.packageName != context.packageName }
                 .map { AppEntry(it.loadLabel(pm).toString(), it.activityInfo.packageName) }
-                .sortedBy { it.name.lowercase() }
+            val launcherIds = launcher.mapTo(mutableSetOf()) { it.id }
+            // Resolve saved apps even before the user expands the list.
+            @Suppress("DEPRECATION")
+            val extra = if (loadExtra || saved.packages.any { it !in launcherIds }) {
+                pm.getInstalledApplications(0).asSequence()
+                    .filter { it.enabled && it.packageName != context.packageName && it.packageName !in launcherIds }
+                    .filter { loadExtra || it.packageName in saved.packages }
+                    .map { AppEntry(it.loadLabel(pm).toString(), it.packageName) }.toList()
+            } else emptyList()
+            RoutingCatalog(context.packageName, launcher, extra, saved.packages)
         }
     }
     var query by remember { mutableStateOf("") }
     var only by remember { mutableStateOf(saved.includeOnly) }
     var selected by remember { mutableStateOf(saved.packages) }
-    val available = apps.orEmpty()
-    val valid = !only || available.any { it.id in selected }
+    val valid = !only || apps?.hasAvailableSelection(selected) == true
     Dialog(onDismissRequest = { open = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().imePadding().padding(16.dp)) {
@@ -80,15 +107,22 @@ internal fun RoutingAppPicker(saved: RoutingApps, running: Boolean, onSave: (Rou
                     value = query, onValueChange = { query = it }, singleLine = true,
                     label = { Text("Search by app or package") }, modifier = Modifier.fillMaxWidth(),
                 )
+                Row(
+                    Modifier.fillMaxWidth().toggleable(showExtra, role = Role.Checkbox) {
+                        showExtra = it
+                        if (it) loadExtra = true
+                    }.heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(showExtra, onCheckedChange = null)
+                    Text("Show apps without launcher icons", Modifier.padding(start = 8.dp))
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("${selected.size} selected", Modifier.weight(1f))
                     TextButton(onClick = { selected = emptySet() }) { Text("Clear all") }
                 }
-                val results = remember(apps, query, saved) {
-                    val missing = saved.packages - available.map { it.id }.toSet()
-                    (missing.map { AppEntry("Unavailable", it) } + available).filter {
-                        it.name.contains(query.trim(), true) || it.id.contains(query.trim(), true)
-                    }
+                val results = remember(apps, query, showExtra, selected) {
+                    apps?.results(showExtra, selected, query).orEmpty()
                 }
                 when {
                     apps == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
