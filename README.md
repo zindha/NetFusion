@@ -129,14 +129,20 @@ server (or `1.1.1.1` when Android reports none).
   other apps. NetFusion always stays outside. Package names are saved locally and changes
   apply on the next routing start. If no included package can be added, startup stops
   with an error. Apps outside the tunnel bypass its caps, counters and mobile budget.
-- **Link policy** — BOOST mode (`Cellular joins: BOOST`, the default) or a lack of cellular
-  consent keeps other apps on Wi-Fi/Ethernet whenever a fixed link is usable, with cellular
-  only as a fallback when no fixed link works. ALWAYS mode (`Cellular joins: ALWAYS`) with
-  cellular consent makes every eligible link available and alternates new flows across them.
+- **Link policy** — Cellular requires consent in both modes. BOOST (`Cellular joins: BOOST`,
+  the default) uses Wi-Fi or Ethernet whenever a fixed link is usable, allowing cellular
+  as a fallback. ALWAYS (`Cellular joins: ALWAYS`) makes every eligible link available.
   Per-link and global speed caps, the daily cellular budget, and today's counters apply to
   relayed traffic; the token buckets are shared with downloads.
+- **Adaptive link selection** — on by default in Settings → Routing. New TCP and UDP flows
+  favor eligible networks with shorter TCP connect times. The selector smooths observations
+  from actual connections, penalizes connect timeouts, and expires a network's estimate
+  after 60 seconds without feedback. It sends no probes and stores no timing history on
+  disk. Selection weights are limited to a 4:1 ratio so slower links still get chances to
+  recover. This affects connection counts, not byte shares, and may increase mobile usage
+  in ALWAYS mode. With no fresh measurements or with the switch off, selection rotates evenly.
 - **Flow pinning** — each TCP connection or UDP 5-tuple is pinned to one link for its
-  lifetime; new flows rotate across eligible links. If the pinned link is disabled, lost,
+  lifetime. If the pinned link is disabled, lost,
   loses cellular consent, or exhausts its budget, its flows are torn down (TCP sends a reset;
   UDP expires) and the app's next connection picks a healthy link.
 - **IPv6 and ICMP** — IPv6 packets captured by the tunnel are answered with an immediate
@@ -327,7 +333,7 @@ Verified on a Pixel 7 API 34 emulator:
 
 Automated checks at v1.0.3 (plus the Phase 2.1–2.5 additions on `main`):
 
-- 116 JUnit tests across 17 test suites (app 18, core/download 75, core/model 15, core/net
+- 121 JUnit tests across 17 test suites (app 22, core/download 76, core/model 15, core/net
   8), run for both debug and release variants. Coverage includes chunk planning and split
   candidates, `Content-Range` parsing, probe behaviour (range support, 200 fallback, gzip
   rejection, 416, header parsing), journal round-trips and split restoration, chunk merge and
@@ -340,7 +346,7 @@ Automated checks at v1.0.3 (plus the Phase 2.1–2.5 additions on `main`):
   labels, and Fusion Routing (IPv4/TCP/UDP packet parse/build and checksums, MSS options,
   IPv6 unreachable rejection, BOOST/ALWAYS/consent/budget link policy, notification status
   text for standby/budget/consent states, reset when no link is usable or a pinned link is
-  lost, and loopback TCP/UDP relay flows).
+  lost, adaptive weighting, timeout recovery, stale samples, and loopback TCP/UDP relay flows).
 - Lint: 0 errors and 16 non-blocking warnings per variant (dependency-update notices,
   icon/resource suggestions, backup rules, SDK suggestions, a SAM-instance warning in
   `DownloadService`, and one KTX suggestion).
@@ -392,8 +398,8 @@ built but have not been exercised on hardware).
 
 ### Phase 3 priorities
 
-Per-app routing and live per-link statistics are implemented on `main`. Planned next:
-adaptive link selection for new connections, failover improvements, battery and memory optimization,
+Per-app routing, live per-link statistics and adaptive link selection are implemented on
+`main`. Planned next: failover improvements, battery and memory optimization,
 then native IPv6 forwarding. Android device and emulator verification remains pending.
 
 ## License

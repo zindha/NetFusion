@@ -22,6 +22,7 @@ import com.dzynova.netfusion.R
 import com.dzynova.netfusion.model.LinkIds
 import com.dzynova.netfusion.net.AvailableLink
 import com.dzynova.netfusion.ui.MainActivity
+import com.dzynova.netfusion.vpn.AdaptiveSelector
 import com.dzynova.netfusion.vpn.OutboundLink
 import com.dzynova.netfusion.vpn.PacketSink
 import com.dzynova.netfusion.vpn.RoutingCandidate
@@ -58,7 +59,7 @@ class FusionVpnService : VpnService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
-    private val linkLock = Any()
+    private val selector = AdaptiveSelector { android.os.SystemClock.elapsedRealtime() }
     private val notificationLock = Any()
     private var lastNotificationText: String? = null
 
@@ -66,7 +67,6 @@ class FusionVpnService : VpnService() {
     private var forwarder: VpnForwarder? = null
     private var readerThread: Thread? = null
     private var starting = false
-    private var linkCursor = 0L
 
     @Volatile private var stopping = false
 
@@ -234,7 +234,6 @@ class FusionVpnService : VpnService() {
 
     private fun selectLink(): OutboundLink? {
         val live = container.links.links.value
-        if (live.isEmpty()) return null
         val settingsNow = container.settings.settings.value
         val candidates = live.values
             .map { RoutingCandidate(it.id, it.isCellular) }
@@ -244,14 +243,9 @@ class FusionVpnService : VpnService() {
             settingsNow,
             container.ledger.bytesToday(LinkIds.CELLULAR),
         )
-        if (allowed.isEmpty()) return null
-        val chosen = synchronized(linkLock) {
-            val index = (linkCursor % allowed.size).toInt()
-            linkCursor++
-            allowed[index]
-        }
-        val available = live[chosen.id] ?: return null
-        return ServiceLink(available, applicationContext)
+        val networks = allowed.mapNotNull { live[it.id] }.associateBy { it.network.networkHandle }
+        val handle = selector.choose(networks.keys.toList(), settingsNow.adaptiveRouting) ?: return null
+        return ServiceLink(networks.getValue(handle), applicationContext, selector)
     }
 
     private fun stopRouting() {
@@ -368,9 +362,14 @@ class FusionVpnService : VpnService() {
     private class ServiceLink(
         val available: AvailableLink,
         private val context: Context,
+        private val selector: AdaptiveSelector,
     ) : OutboundLink {
         override val id: String = available.id
         override val isCellular: Boolean = available.isCellular
+
+        override fun reportConnect(durationMs: Long?) {
+            selector.record(available.network.networkHandle, durationMs)
+        }
 
         override fun bind(socket: Socket) {
             available.network.bindSocket(socket)

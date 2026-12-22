@@ -50,6 +50,7 @@ fun SettingsScreen(
     routingStarting: Boolean,
     routingError: String?,
     onRoutingApps: (RoutingApps) -> Unit,
+    onAdaptiveRouting: (Boolean) -> Unit,
     onNotifications: (Boolean) -> Unit,
     onRouting: (Boolean) -> Unit,
     onRetryRouting: () -> Unit,
@@ -278,6 +279,30 @@ fun SettingsScreen(
                 color = colors.onSurfaceVariant,
             )
             Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Adaptive link selection", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        if (settings.adaptiveRouting) {
+                            "New connections favor links with faster TCP setup and fewer timeouts. " +
+                                "This can increase mobile data use in ALWAYS mode."
+                        } else {
+                            "New connections rotate evenly across eligible links."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                LineSwitch(
+                    checked = settings.adaptiveRouting,
+                    onCheckedChange = onAdaptiveRouting,
+                    contentDescription = "Adaptive link selection",
+                )
+            }
             RoutingAppPicker(settings.routingApps, routingActive || routingStarting, onRoutingApps)
             Spacer(Modifier.height(12.dp))
             MiniButton(
@@ -390,7 +415,9 @@ fun SettingsScreen(
                 "traffic leaves directly over the chosen link.\n\n" +
                 "In BOOST mode other apps use Wi-Fi or Ethernet whenever one is usable, with " +
                 "mobile data only when no fixed link works. In ALWAYS mode, with your mobile " +
-                "consent, new connections alternate across the eligible links. Per-link and " +
+                "consent, new connections can use any eligible link. Adaptive selection uses " +
+                "recent TCP setup times and timeouts to choose links for new TCP and UDP " +
+                "connections. Turn it off for even rotation. Per-link and " +
                 "global speed caps, the daily mobile budget, and today's counters apply to " +
                 "relayed traffic too.\n\n" +
                 "What it will not do:\n" +

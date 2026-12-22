@@ -5,6 +5,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.security.SecureRandom
 import java.util.ArrayDeque
 import java.util.concurrent.LinkedBlockingQueue
@@ -141,8 +142,16 @@ class TcpFlow(
             socket = active
             link.bind(active)
             active.tcpNoDelay = true
-            active.connect(InetSocketAddress(target.first, target.second), CONNECT_TIMEOUT_MS)
+            val address = InetSocketAddress(target.first, target.second)
+            val started = System.nanoTime()
+            try {
+                active.connect(address, CONNECT_TIMEOUT_MS)
+            } catch (timeout: SocketTimeoutException) {
+                if (!closed.get()) link.reportConnect(null)
+                throw timeout
+            }
             if (closed.get()) return
+            link.reportConnect(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started))
 
             val output = active.getOutputStream()
             val input = active.getInputStream()

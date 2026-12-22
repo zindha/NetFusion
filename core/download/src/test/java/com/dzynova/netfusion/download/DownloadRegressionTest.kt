@@ -187,6 +187,15 @@ class DownloadRegressionTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun `adaptive routing defaults on and persists the even rotation override`() {
+        val context = testContext()
+        val store = SettingsStore(context)
+        assertTrue(store.settings.value.adaptiveRouting)
+        store.setAdaptiveRouting(false)
+        store.setFusionRouting(false)
+        assertFalse(SettingsStore(context).settings.value.adaptiveRouting)
+    }
+
     @Test fun `routing app selection survives a service stop and reload`() {
         val context = testContext()
         val store = SettingsStore(context)

@@ -96,6 +96,64 @@ class VpnRoutingTest {
     }
 
     @Test
+    fun `adaptive selection starts evenly and reserves a share for slower networks`() {
+        val selector = AdaptiveSelector { 0L }
+        val links = listOf(1L, 2L)
+        assertEquals(links + links, List(4) { selector.choose(links, true) })
+        selector.record(1L, 25)
+        selector.record(2L, 500)
+        assertEquals(80, List(100) { selector.choose(links, true) }.count { it == 1L })
+        assertEquals(links + links, List(4) { selector.choose(links, false) })
+    }
+
+    @Test
+    fun `three networks share flows and disabling adaptation clears previous weights`() {
+        val selector = AdaptiveSelector { 0L }
+        val links = listOf(1L, 2L, 3L)
+        // Complete the initial rotation so the measured window starts with equal credit.
+        assertEquals(links, List(3) { selector.choose(links, true) })
+        selector.record(1L, 20)
+        selector.record(2L, 40)
+        selector.record(3L, 400)
+        val counts = List(70) { selector.choose(links, true) }.groupingBy { it }.eachCount()
+        assertEquals(mapOf(1L to 40, 2L to 20, 3L to 10), counts)
+        assertEquals(links, List(3) { selector.choose(links, false) })
+        selector.record(3L, null)
+        assertEquals(links + links, List(6) { selector.choose(links, true) })
+    }
+
+    @Test
+    fun `timeouts reduce new traffic and successful connections restore share`() {
+        val selector = AdaptiveSelector { 0L }
+        val links = listOf(1L, 2L)
+        selector.choose(links, true)
+        selector.record(1L, null)
+        selector.record(2L, 100)
+        fun firstShare() = List(50) { selector.choose(links, true) }.count { it == 1L }
+        assertTrue(firstShare() < 20)
+        repeat(20) { selector.record(1L, 20) }
+        assertTrue(firstShare() > 30)
+    }
+
+    @Test
+    fun `expired samples and replaced networks cannot bias fresh selections`() {
+        var now = 0L
+        val selector = AdaptiveSelector { now }
+        val links = listOf(1L, 2L)
+        selector.choose(links, true)
+        selector.record(1L, 20)
+        selector.record(2L, null)
+        selector.choose(links, true)
+        now += 61_000
+        assertEquals(10, List(20) { selector.choose(links, true) }.count { it == 1L })
+        selector.record(1L, null)
+        assertEquals(2L, selector.choose(listOf(2L), true))
+        selector.record(1L, 10)
+        assertEquals(10, List(20) { selector.choose(listOf(3L, 2L), true) }.count { it == 3L })
+        assertNull(selector.choose(emptyList(), true))
+    }
+
+    @Test
     fun `boost mode keeps other apps on fixed links when available`() {
         val links = listOf(
             RoutingCandidate(LinkIds.CELLULAR, true),
@@ -314,6 +372,7 @@ class VpnRoutingTest {
             }
         }
         assertEquals("PONG", response.toString())
+        assertTrue((link.connectMs ?: -1L) >= 0L)
         gate.assertRoundTrip()
         assertTrue("Expected FIN from the relay", receivedFin)
         forwarder.closeAll()
@@ -418,6 +477,8 @@ class VpnRoutingTest {
     }
 
     private class LoopbackLink : OutboundLink {
+        @Volatile var connectMs: Long? = null
+        override fun reportConnect(durationMs: Long?) { connectMs = durationMs }
         override val id: String = LinkIds.WIFI
         override val isCellular: Boolean = false
         override fun bind(socket: Socket) = Unit

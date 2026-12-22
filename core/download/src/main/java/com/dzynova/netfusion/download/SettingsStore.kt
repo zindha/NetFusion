@@ -37,6 +37,7 @@ data class AppSettings(
     /** Whether the user enabled Fusion Routing; the service itself starts only from the UI. */
     val fusionRouting: Boolean = false,
     val routingApps: RoutingApps = RoutingApps(),
+    val adaptiveRouting: Boolean = true,
 ) {
     fun isEnabled(linkId: String): Boolean = when (linkId) {
         LinkIds.WIFI -> wifiEnabled
@@ -88,6 +89,8 @@ class SettingsStore(context: Context) {
 
     fun setRoutingApps(apps: RoutingApps) = update { it.copy(routingApps = apps) }
 
+    fun setAdaptiveRouting(enabled: Boolean) = update { it.copy(adaptiveRouting = enabled) }
+
     @Synchronized
     private fun update(transform: (AppSettings) -> AppSettings) {
         val next = transform(_settings.value)
@@ -109,6 +112,7 @@ class SettingsStore(context: Context) {
             .putStringOrRemove(KEY_DOWNLOAD_TREE_URI, value.downloadTreeUri)
             .putBoolean(KEY_NOTIFICATIONS, value.notifications)
             .putBoolean(KEY_FUSION_ROUTING, value.fusionRouting)
+            .putBoolean(KEY_ADAPTIVE_ROUTING, value.adaptiveRouting)
             .putBoolean("routing_include_only", value.routingApps.includeOnly)
             .putStringSet("routing_packages", value.routingApps.packages)
             .apply()
@@ -127,6 +131,7 @@ class SettingsStore(context: Context) {
         downloadTreeUri = prefs.getString(KEY_DOWNLOAD_TREE_URI, null),
         notifications = prefs.getBoolean(KEY_NOTIFICATIONS, true),
         fusionRouting = prefs.getBoolean(KEY_FUSION_ROUTING, false),
+        adaptiveRouting = prefs.getBoolean(KEY_ADAPTIVE_ROUTING, true),
         routingApps = RoutingApps(
             prefs.getBoolean("routing_include_only", false),
             prefs.getStringSet("routing_packages", null).orEmpty().toSet(),
@@ -157,5 +162,6 @@ class SettingsStore(context: Context) {
         const val KEY_DOWNLOAD_TREE_URI = "download_tree_uri"
         const val KEY_NOTIFICATIONS = "notifications"
         const val KEY_FUSION_ROUTING = "fusion_routing"
+        const val KEY_ADAPTIVE_ROUTING = "adaptive_routing"
     }
 }

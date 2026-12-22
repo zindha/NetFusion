@@ -204,6 +204,7 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
                     routingStarting = routingStarting,
                     routingError = routingError,
                     onRoutingApps = vm::setRoutingApps,
+                    onAdaptiveRouting = vm::setAdaptiveRouting,
                     onNotifications = vm::setNotifications,
                     onRouting = { enabled ->
                         if (enabled) {
@@ -267,7 +268,12 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
                 "• Each connection is pinned to one link for its lifetime.\n" +
                 "• In BOOST mode other apps use Wi-Fi or Ethernet, with mobile data only when " +
                 "no fixed link works. In ALWAYS mode, with your mobile consent, new " +
-                "connections alternate across eligible links.\n" +
+                "connections can use any eligible link.\n" +
+                (if (settings.adaptiveRouting) {
+                    "• Links with faster recent TCP connections get more new traffic.\n"
+                } else {
+                    "• New connections rotate evenly across eligible links.\n"
+                }) +
                 "• Per-link and global caps, the daily mobile budget, and today's counters " +
                 "apply to relayed traffic too.\n" +
                 "• NetFusion's own downloads stay outside the tunnel and keep fusing links.\n" +

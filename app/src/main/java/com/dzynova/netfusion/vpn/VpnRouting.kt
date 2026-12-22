@@ -13,6 +13,8 @@ interface OutboundLink {
     fun bind(socket: Socket)
     fun bind(socket: DatagramSocket)
     fun upstreamDns(): InetAddress
+    /** Time spent in Socket.connect, or null for a timeout. */
+    fun reportConnect(durationMs: Long?)
 }
 
 /** Destination of a packet sink (the TUN writer or a test queue). */
@@ -42,8 +44,8 @@ data class RoutingCandidate(val id: String, val isCellular: Boolean)
  *
  * BOOST mode (the default `cellularBoostOnly = true`) keeps other apps on fixed links
  * whenever one is usable; cellular is a fallback only when no fixed link works. ALWAYS
- * mode with cellular consent makes every eligible link available, and the caller rotates
- * new flows across them. Cellular always needs consent and must be inside its daily budget.
+ * mode with cellular consent makes every eligible link available to the selector.
+ * Cellular always needs consent and must be inside its daily budget.
  */
 object RoutingPolicy {
     fun candidates(
