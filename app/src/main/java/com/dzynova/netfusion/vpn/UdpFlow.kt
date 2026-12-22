@@ -76,7 +76,7 @@ class UdpFlow(
                         finish()
                         return@Thread
                     }
-                    if (!gate.charge(link, payload.size)) {
+                    if (!gate.charge(link, payload.size, upload = true)) {
                         finish()
                         return@Thread
                     }
@@ -105,7 +105,7 @@ class UdpFlow(
                     val length = packet.length
                     if (length > MAX_PAYLOAD || length <= 0) continue
                     val payload = buffer.copyOfRange(0, length)
-                    if (!gate.usable(link) || !gate.charge(link, length)) {
+                    if (!gate.usable(link) || !gate.charge(link, length, upload = false)) {
                         finish()
                         return@Thread
                     }

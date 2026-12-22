@@ -12,6 +12,7 @@ import com.dzynova.netfusion.model.Transport
 import com.dzynova.netfusion.net.AvailableLink
 import com.dzynova.netfusion.net.LinkProvider
 import com.dzynova.netfusion.net.TrafficLedger
+import com.dzynova.netfusion.net.LinkTraffic
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -219,6 +220,43 @@ class DownloadRegressionTest {
             SettingsStore(context).setFusionRouting(false)
             assertFalse(SettingsStore(context).settings.value.fusionRouting)
         } finally { root.deleteRecursively() }
+    }
+
+    @Test fun `live traffic combines completed reads and VPN charges by direction and link`() {
+        val ledger = TrafficLedger(testContext())
+        ledger.add("wifi", 600)
+        val start = ledger.sample(100L)
+        assertEquals(LinkTraffic(0, 0, 600), start.ratesSince(null)["wifi"])
+        val first = ledger.reserveRead("wifi", 400, null)
+        val second = ledger.reserveRead("wifi", 200, null)
+        second.complete(150)
+        first.complete(350)
+        ledger.tryCharge("wifi", 100, null, upload = false)
+        ledger.tryCharge("wifi", 200, null, upload = true)
+        ledger.tryCharge("cellular", 40, 50, upload = true)
+        assertFalse(ledger.tryCharge("cellular", 20, 50, upload = true))
+        val end = ledger.sample(2100L)
+        val rates = end.ratesSince(start)
+        assertEquals(LinkTraffic(300, 100, 1400), rates["wifi"])
+        assertEquals(LinkTraffic(0, 20, 40), rates["cellular"])
+        assertEquals(LinkTraffic(0, 0, 1400), ledger.sample(3100L).ratesSince(end)["wifi"])
+    }
+
+    @Test fun `manual reset and midnight discard previous rate baselines`() {
+        var day = LocalDate.now().toEpochDay()
+        val ledger = TrafficLedger(testContext()) { day }
+        ledger.tryCharge("wifi", 100, null, upload = true)
+        val before = ledger.sample(0)
+        ledger.resetToday()
+        ledger.add("wifi", 500)
+        val reset = ledger.sample(1000)
+        assertEquals(LinkTraffic(0, 0, 500), reset.ratesSince(before)["wifi"])
+        day++
+        ledger.add("wifi", 800)
+        val midnight = ledger.sample(2000)
+        assertEquals(LinkTraffic(0, 0, 800), midnight.ratesSince(reset)["wifi"])
+        ledger.tryCharge("wifi", 50, null, upload = true)
+        assertEquals(LinkTraffic(0, 100, 850), ledger.sample(2500).ratesSince(midnight)["wifi"])
     }
 
     @Test fun `traffic ledger tryCharge respects a daily budget atomically`() {

@@ -2,6 +2,7 @@ package com.dzynova.netfusion.ui
 
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
@@ -17,12 +18,16 @@ import com.dzynova.netfusion.model.LinkIds
 import com.dzynova.netfusion.model.LinkSnapshot
 import com.dzynova.netfusion.model.Transport
 import com.dzynova.netfusion.net.AvailableLink
+import com.dzynova.netfusion.net.TrafficSample
 import com.dzynova.netfusion.service.FusionVpnService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -35,6 +40,16 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     val engine: StateFlow<EngineState> = container.engine.state
     val settings: StateFlow<AppSettings> = container.settings.settings
     val today: StateFlow<Map<String, Long>> = container.ledger.today
+    // Each visible Links session starts with a fresh baseline, independent of disk flushes.
+    val liveTraffic = flow {
+        var previous: TrafficSample? = null
+        while (true) {
+            val current = container.ledger.sample(SystemClock.elapsedRealtime())
+            emit(current.ratesSince(previous))
+            previous = current
+            delay(1_000)
+        }
+    }.flowOn(Dispatchers.Default)
     val linkError: StateFlow<String?> = container.links.error
     val routingActive: StateFlow<Boolean> = container.routingActive
     val routingStarting: StateFlow<Boolean> = container.routingStarting

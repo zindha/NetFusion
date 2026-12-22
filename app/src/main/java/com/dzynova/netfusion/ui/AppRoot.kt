@@ -173,6 +173,7 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
 
                 1 -> LinksScreen(
                     links = links,
+                    traffic = vm.liveTraffic.collectAsStateWithLifecycle(initialValue = emptyMap()).value,
                     settings = settings,
                     error = linkError,
                     onCellularAssist = { enabled ->

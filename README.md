@@ -60,9 +60,13 @@ The bottom bar has four tabs:
   filter chips (`All`, `Active`, `Queue`, `Done`), and the transfer list. Each task can be
   paused, resumed/retried, canceled, deleted, or opened when completed. Statuses are
   Queued, Probing, Downloading, Paused, Done, Failed, and Canceled.
-- **Links** — Wi-Fi and cellular status and switches, the mobile-data consent flow,
+- **Links** — live download and upload rates plus combined daily usage for Wi-Fi, mobile
+  data and Ethernet (when connected or used today). Rates are sampled once a second while
+  the tab is visible. The panel covers NetFusion downloads and Fusion Routing payloads;
+  the Downloads tab continues to show download tasks alone. Links also includes Wi-Fi and
+  cellular status and switches, the mobile-data consent flow,
   "Use this link" and "Cellular joins: BOOST / ALWAYS" controls, the Tune panel with
-  per-link and global speed caps and the daily cellular budget, usage today per link, a short
+  per-link and global speed caps and the daily cellular budget, a short
   "How fusion works" explainer, and the reset-counters action.
 - **Browser** — a minimal in-app WebView browser (address bar, back/forward/reload,
   loading strip). Direct file links are intercepted and offered to NetFusion through a
@@ -323,7 +327,7 @@ Verified on a Pixel 7 API 34 emulator:
 
 Automated checks at v1.0.3 (plus the Phase 2.1–2.5 additions on `main`):
 
-- 114 JUnit tests across 17 test suites (app 18, core/download 73, core/model 15, core/net
+- 116 JUnit tests across 17 test suites (app 18, core/download 75, core/model 15, core/net
   8), run for both debug and release variants. Coverage includes chunk planning and split
   candidates, `Content-Range` parsing, probe behaviour (range support, 200 fallback, gzip
   rejection, 416, header parsing), journal round-trips and split restoration, chunk merge and
@@ -379,8 +383,8 @@ built but have not been exercised on hardware).
   stay eligible for the existing connectivity auto-resume path on newer releases.
 - **Session handoff is memory-only** — an authenticated task restored after process death may
   need to be resubmitted from the browser to restore its session.
-- **Budget accounting** counts download-body bytes only; TLS/HTTP overhead and transport
-  buffers add carrier usage beyond that count.
+- **Budget accounting** counts download body bytes and VPN payloads charged in both
+  directions. Transport overhead, buffering and retransmissions can make carrier totals differ.
 - **Android 8–9 storage** uses the app-specific directory because the shared Downloads folder
   is not writable there without legacy storage permissions.
 - **Non-blocking build notices** — the 16 lint warnings and the R8 Kotlin-metadata warnings
@@ -388,8 +392,8 @@ built but have not been exercised on hardware).
 
 ### Phase 3 priorities
 
-After per-app routing, the planned order is live per-link traffic statistics, adaptive
-link selection for new connections, failover improvements, battery and memory optimization,
+Per-app routing and live per-link statistics are implemented on `main`. Planned next:
+adaptive link selection for new connections, failover improvements, battery and memory optimization,
 then native IPv6 forwarding. Android device and emulator verification remains pending.
 
 ## License

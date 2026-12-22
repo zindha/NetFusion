@@ -162,7 +162,7 @@ class TcpFlow(
                 while (offset < read && !closed.get()) {
                     val size = minOf(read - offset, mss)
                     val chunk = buffer.copyOfRange(offset, offset + size)
-                    if (!gate.charge(link, chunk.size)) {
+                    if (!gate.charge(link, chunk.size, upload = false)) {
                         finish(sendRst = true)
                         return
                     }
@@ -210,7 +210,7 @@ class TcpFlow(
                     val item = outboundQueue.poll(250, TimeUnit.MILLISECONDS) ?: continue
                     when (item) {
                         is OutboundItem.Data -> {
-                            if (!gate.charge(link, item.bytes.size)) {
+                            if (!gate.charge(link, item.bytes.size, upload = true)) {
                                 finish(sendRst = true)
                                 return@Thread
                             }

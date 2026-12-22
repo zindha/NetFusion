@@ -408,7 +408,7 @@ class FusionVpnService : VpnService() {
             return true
         }
 
-        override fun charge(link: OutboundLink, bytes: Int): Boolean {
+        override fun charge(link: OutboundLink, bytes: Int, upload: Boolean): Boolean {
             if (bytes <= 0) return usable(link)
             if (!usable(link)) return false
             val settingsNow = container.settings.settings.value
@@ -416,7 +416,7 @@ class FusionVpnService : VpnService() {
             if (!usable(link)) return false
             val live = container.settings.settings.value
             val budget = if (link.isCellular) live.cellularDailyBudgetBytes else null
-            return container.ledger.tryCharge(link.id, bytes.toLong(), budget)
+            return container.ledger.tryCharge(link.id, bytes.toLong(), budget, upload)
         }
     }
 

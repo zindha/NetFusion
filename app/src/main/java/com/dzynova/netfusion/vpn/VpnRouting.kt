@@ -32,7 +32,7 @@ interface TrafficGate {
      * Blocks for the shared speed cap, rechecks policy, and atomically charges [bytes]
      * against the daily cellular budget. Returns false when the traffic must not be sent.
      */
-    fun charge(link: OutboundLink, bytes: Int): Boolean
+    fun charge(link: OutboundLink, bytes: Int, upload: Boolean): Boolean
 }
 
 data class RoutingCandidate(val id: String, val isCellular: Boolean)

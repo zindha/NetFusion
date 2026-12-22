@@ -20,7 +20,30 @@ internal fun flushIfDirty(dirty: AtomicBoolean, persist: () -> Unit) {
     }
 }
 
-class TrafficLedger(context: Context) {
+data class LinkTraffic(val downBytesPerSecond: Long, val upBytesPerSecond: Long, val bytesToday: Long)
+
+class TrafficSample internal constructor(
+    private val timeMs: Long,
+    private val generation: Long,
+    private val totals: Map<String, Long>,
+    private val uploads: Map<String, Long>,
+) {
+    fun ratesSince(previous: TrafficSample?): Map<String, LinkTraffic> = totals.mapValues { (id, total) ->
+        if (previous == null || previous.generation != generation || timeMs <= previous.timeMs) {
+            LinkTraffic(0, 0, total)
+        } else {
+            val elapsed = timeMs - previous.timeMs
+            val up = (uploads[id] ?: 0L) - (previous.uploads[id] ?: 0L)
+            val down = total - (previous.totals[id] ?: 0L) - up
+            LinkTraffic(down * 1000 / elapsed, up * 1000 / elapsed, total)
+        }
+    }
+}
+
+class TrafficLedger(
+    context: Context,
+    private val epochDayNow: () -> Long = { LocalDate.now().toEpochDay() },
+) {
 
     private val prefs: SharedPreferences =
         context.getSharedPreferences("netfusion_traffic", Context.MODE_PRIVATE)
@@ -32,6 +55,15 @@ class TrafficLedger(context: Context) {
 
     private val dirty = AtomicBoolean(false)
     private val reservations = mutableMapOf<String, Long>()
+    // Only deltas need direction; restored daily totals are the first sample's baseline.
+    private val uploads = mutableMapOf<String, AtomicLong>()
+    private var generation = 0L
+
+    @Synchronized
+    fun sample(timeMs: Long): TrafficSample {
+        rollIfNeeded()
+        return TrafficSample(timeMs, generation, counters.mapValues { it.value.get() }, uploads.mapValues { it.value.get() })
+    }
 
     init {
         day.set(prefs.getLong(KEY_DAY, 0L))
@@ -59,11 +91,12 @@ class TrafficLedger(context: Context) {
      * must be forwarded whole or not at all.
      */
     @Synchronized
-    fun tryCharge(linkId: String, bytes: Long, budget: Long?): Boolean {
+    fun tryCharge(linkId: String, bytes: Long, budget: Long?, upload: Boolean = false): Boolean {
         if (bytes <= 0L) return true
         rollIfNeeded()
         val used = counters[linkId]?.get() ?: 0L
         if (budget != null && used + bytes > budget) return false
+        if (upload) uploads.getOrPut(linkId) { AtomicLong() }.addAndGet(bytes)
         counters.getOrPut(linkId) { AtomicLong() }.addAndGet(bytes)
         dirty.set(true)
         return true
@@ -116,18 +149,23 @@ class TrafficLedger(context: Context) {
     @Synchronized
     fun resetToday() {
         rollIfNeeded()
-        counters.clear()
-        day.set(LocalDate.now().toEpochDay())
+        clearCounters()
         prefs.edit().clear().putLong(KEY_DAY, day.get()).apply()
         dirty.set(false)
         _today.value = emptyMap()
     }
 
+    private fun clearCounters() {
+        generation++
+        uploads.clear()
+        counters.clear()
+    }
+
     private fun rollIfNeeded() {
-        val todayEpoch = LocalDate.now().toEpochDay()
+        val todayEpoch = epochDayNow()
         if (day.get() != todayEpoch) {
             day.set(todayEpoch)
-            counters.clear()
+            clearCounters()
             reservations.clear()
             dirty.set(true)
             prefs.edit().clear().putLong(KEY_DAY, todayEpoch).apply()
@@ -136,7 +174,7 @@ class TrafficLedger(context: Context) {
 
     private fun reloadFromPrefs() {
         val storedDay = prefs.getLong(KEY_DAY, 0L)
-        if (storedDay != LocalDate.now().toEpochDay()) {
+        if (storedDay != epochDayNow()) {
             _today.value = emptyMap()
             return
         }

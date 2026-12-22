@@ -31,10 +31,12 @@ import androidx.compose.ui.unit.sp
 import com.dzynova.netfusion.download.AppSettings
 import com.dzynova.netfusion.model.LinkIds
 import com.dzynova.netfusion.model.LinkSnapshot
+import com.dzynova.netfusion.net.LinkTraffic
 
 @Composable
 fun LinksScreen(
     links: List<LinkSnapshot>,
+    traffic: Map<String, LinkTraffic>,
     settings: AppSettings,
     error: String?,
     onCellularAssist: (Boolean) -> Unit,
@@ -61,16 +63,20 @@ fun LinksScreen(
             Hairline()
             Spacer(Modifier.height(18.dp))
             Text(
-                "Two radios, one transfer.",
+                "Live traffic",
                 style = MaterialTheme.typography.headlineSmall,
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "NetFusion holds a link open only while a download is running. Nothing is " +
-                    "routed through a server.",
+                "NetFusion downloads and Fusion Routing traffic. Rates update every second.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
+        }
+
+        item {
+            Spacer(Modifier.height(12.dp))
+            TrafficPanel(links, traffic)
         }
 
         if (error != null) {
@@ -90,6 +96,7 @@ fun LinksScreen(
             Spacer(Modifier.height(22.dp))
             CellularSection(
                 cellular = cellular,
+                usedToday = traffic[LinkIds.CELLULAR]?.bytesToday ?: 0L,
                 settings = settings,
                 wifiAvailable = links.any { it.id == LinkIds.WIFI && it.available },
                 onCellularAssist = onCellularAssist,
@@ -119,6 +126,38 @@ fun LinksScreen(
                 letterSpacing = 0.4.sp,
                 maxLines = 3,
             )
+        }
+    }
+}
+
+@Composable
+private fun TrafficPanel(links: List<LinkSnapshot>, traffic: Map<String, LinkTraffic>) {
+    val palette = LocalLinkColors.current
+    val rows = listOf(LinkIds.WIFI to "Wi-Fi", LinkIds.CELLULAR to "Mobile data", LinkIds.ETHERNET to "Ethernet")
+    Panel {
+        rows.forEachIndexed { index, (id, label) ->
+            val link = links.firstOrNull { it.id == id }
+            if (id == LinkIds.ETHERNET && link == null && id !in traffic) return@forEachIndexed
+            val stats = traffic[id] ?: LinkTraffic(0, 0, 0)
+            if (index > 0) {
+                Spacer(Modifier.height(12.dp))
+                Hairline()
+                Spacer(Modifier.height(12.dp))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val tint = when (id) {
+                    LinkIds.WIFI -> palette.wifi
+                    LinkIds.CELLULAR -> palette.cellular
+                    else -> MaterialTheme.colorScheme.primary
+                }
+                Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = tint)
+                Text("${formatBytes(stats.bytesToday)} today", style = MaterialTheme.typography.bodySmall)
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth()) {
+                StatPair("Download", formatSpeed(stats.downBytesPerSecond), Modifier.weight(1f))
+                StatPair("Upload", formatSpeed(stats.upBytesPerSecond), Modifier.weight(1f))
+            }
         }
     }
 }
@@ -174,25 +213,6 @@ private fun WifiSection(
             )
         }
 
-        if (wifi != null && wifi.available) {
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth()) {
-                StatPair(
-                    label = "Used today",
-                    value = formatBytes(wifi.bytesToday),
-                    modifier = Modifier.weight(1f),
-                )
-                StatPair(
-                    label = "Link rate",
-                    value = if (wifi.bytesPerSecond > 0L) {
-                        formatSpeed(wifi.bytesPerSecond)
-                    } else {
-                        formatMbpsFromKbps(wifi.downKbps)
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
         }
     }
 }
@@ -257,6 +277,7 @@ private fun TuneSection(
 
 @Composable
 private fun CellularSection(
+    usedToday: Long,
     cellular: LinkSnapshot?,
     settings: AppSettings,
     wifiAvailable: Boolean,
@@ -380,7 +401,7 @@ private fun CellularSection(
             Row(Modifier.fillMaxWidth()) {
                 StatPair(
                     label = "Used today",
-                    value = formatBytes(cellular?.bytesToday ?: 0L),
+                    value = formatBytes(usedToday),
                     modifier = Modifier.weight(1f),
                 )
                 StatPair(

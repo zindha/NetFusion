@@ -198,7 +198,8 @@ class VpnRoutingTest {
             }
             val sink = QueueSink()
             val link = LoopbackLink()
-            val forwarder = VpnForwarder(sink, { link }, AlwaysAllowGate)
+            val gate = RecordingGate()
+            val forwarder = VpnForwarder(sink, { link }, gate)
             val destinationPort = server.localPort
             val request = IpPacket.buildUdp(
                 source = clientIp,
@@ -213,6 +214,7 @@ class VpnRoutingTest {
             assertNotNull("Expected a UDP reply", reply)
             val datagram = requireNotNull(IpPacket.parseUdp(requireNotNull(reply)))
             assertEquals("ping", String(datagram.payload))
+            gate.assertRoundTrip()
             assertEquals(destinationPort, datagram.sourcePort)
             assertEquals(42000, datagram.destinationPort)
             echo.join(2000)
@@ -242,7 +244,8 @@ class VpnRoutingTest {
         }
         val sink = QueueSink()
         val link = LoopbackLink()
-        val forwarder = VpnForwarder(sink, { link }, AlwaysAllowGate)
+        val gate = RecordingGate()
+        val forwarder = VpnForwarder(sink, { link }, gate)
         val destinationPort = server.localPort
         val clientPort = 43000
         val clientIsn = 1000L
@@ -311,6 +314,7 @@ class VpnRoutingTest {
             }
         }
         assertEquals("PONG", response.toString())
+        gate.assertRoundTrip()
         assertTrue("Expected FIN from the relay", receivedFin)
         forwarder.closeAll()
         runCatching { server.close() }
@@ -421,8 +425,22 @@ class VpnRoutingTest {
         override fun upstreamDns(): InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
     }
 
+    private class RecordingGate : TrafficGate by AlwaysAllowGate {
+        private val charges = java.util.concurrent.ConcurrentLinkedQueue<Pair<Boolean, Int>>()
+
+        override fun charge(link: OutboundLink, bytes: Int, upload: Boolean): Boolean {
+            charges.add(upload to bytes)
+            return true
+        }
+
+        fun assertRoundTrip() {
+            assertEquals(true to 4, charges.poll())
+            assertEquals(4, charges.filter { !it.first }.sumOf { it.second })
+        }
+    }
+
     private object AlwaysAllowGate : TrafficGate {
         override fun usable(link: OutboundLink): Boolean = true
-        override fun charge(link: OutboundLink, bytes: Int): Boolean = true
+        override fun charge(link: OutboundLink, bytes: Int, upload: Boolean): Boolean = true
     }
 }
