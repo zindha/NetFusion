@@ -6,20 +6,16 @@ the host that serves the file.
 
 ## Download
 
-Published release: **v1.0.3** (versionCode 4), Android 8.0+ (API 26).
-The features described below reflect `main`, which is preparing [v1.1.0](docs/releases/v1.1.0.md)
-(versionCode 5). The downloads below still contain v1.0.3.
+Published release: **[v1.1.0](https://github.com/zindha/NetFusion/releases/tag/v1.1.0)**
+(versionCode 5), Android 8.0+ (API 26). [Release notes](docs/releases/v1.1.0.md)
 
-- [NetFusion-v1.0.3.apk](https://github.com/zindha/NetFusion/releases/download/v1.0.3/NetFusion-v1.0.3.apk)
-  — signed minified release APK (3,674,699 bytes). Install directly on a device.
-- [NetFusion-v1.0.3.aab](https://github.com/zindha/NetFusion/releases/download/v1.0.3/NetFusion-v1.0.3.aab)
-  — signed Android App Bundle (5,761,230 bytes) for Play Store upload.
+- [NetFusion-v1.1.0.apk](https://github.com/zindha/NetFusion/releases/download/v1.1.0/NetFusion-v1.1.0.apk)
+  — signed minified release APK (3,725,007 bytes). Install directly on a device.
 
-SHA-256 checksums of the published assets:
+SHA-256 checksum of the published APK:
 
 ```
-797ba90841eba26d3bf011640ed6bcae44843585eb4f9150ce2464a74e599936  NetFusion-v1.0.3.apk
-e49e95a2f30a8bb89c84116684bd6b4be0e55e49a3ca04ea8a1492aa279e5bf3  NetFusion-v1.0.3.aab
+e2c08118d9ad6423d5bcd92f4bb8a5a6dd3d061fd9848f5427a556aee182193f  NetFusion-v1.1.0.apk
 ```
 
 Release signing certificate SHA-256:
@@ -414,8 +410,8 @@ built but have not been exercised on hardware).
 
 Per-app routing, live per-link statistics, adaptive link selection, setup failover,
 idle worker and packet allocation improvements, and dual-stack forwarding are implemented
-on `main`. The signed `v1.1.0` build is prepared for review. Publication and Android
-device and emulator verification remain pending.
+in v1.1.0. The signed APK is published. Android device and emulator verification
+remains pending.
 
 ## License
 
