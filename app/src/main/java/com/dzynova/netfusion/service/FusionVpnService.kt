@@ -151,7 +151,21 @@ class FusionVpnService : VpnService() {
             .addAddress("fd00:111::2", 128)
             .addRoute("::", 0)
             .addDnsServer("10.111.0.53")
-            .addDisallowedApplication(packageName)
+        val apps = container.settings.settings.value.routingApps
+        var added = 0
+        for (name in apps.filterPackages(packageName)) {
+            try {
+                if (apps.includeOnly) builder.addAllowedApplication(name)
+                else builder.addDisallowedApplication(name)
+                added++
+            } catch (missing: android.content.pm.PackageManager.NameNotFoundException) {
+                if (name == packageName) throw missing
+            }
+        }
+        if (!apps.canStart(added)) {
+            if (!stopping) failStart("No selected apps are installed. Choose apps in Settings → Routing.")
+            return
+        }
         val descriptor = builder.establish() ?: error("Could not establish the local tunnel.")
         val input = FileInputStream(descriptor.fileDescriptor)
         val output = FileOutputStream(descriptor.fileDescriptor)
@@ -246,10 +260,10 @@ class FusionVpnService : VpnService() {
         stopSelf()
     }
 
-    private fun failStart() {
+    private fun failStart(message: String? = null) {
         container.settings.setFusionRouting(false)
         container.setRoutingError(
-            "Fusion Routing could not open the local tunnel. Check that another VPN is not " +
+            message ?: "Fusion Routing could not open the local tunnel. Check that another VPN is not " +
                 "active and try again.",
         )
         stopRouting()

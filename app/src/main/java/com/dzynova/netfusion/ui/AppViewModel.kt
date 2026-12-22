@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.dzynova.netfusion.AppContainer
 import com.dzynova.netfusion.download.AppSettings
 import com.dzynova.netfusion.download.DownloadRequestContext
+import com.dzynova.netfusion.download.RoutingApps
 import com.dzynova.netfusion.model.DownloadTask
 import com.dzynova.netfusion.model.EngineState
 import com.dzynova.netfusion.model.LinkIds
@@ -117,6 +118,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     fun setDownloadTreeUri(uri: String?) = container.settings.setDownloadTreeUri(uri)
 
     fun setNotifications(enabled: Boolean) = container.settings.setNotifications(enabled)
+
+    fun setRoutingApps(apps: RoutingApps) =
+        container.settings.setRoutingApps(apps)
 
     fun setFusionRouting(enabled: Boolean) {
         if (enabled) {

@@ -202,6 +202,7 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
                     routingActive = routingActive,
                     routingStarting = routingStarting,
                     routingError = routingError,
+                    onRoutingApps = vm::setRoutingApps,
                     onNotifications = vm::setNotifications,
                     onRouting = { enabled ->
                         if (enabled) {
@@ -261,6 +262,7 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
             title = "Turn on Fusion Routing?",
             body = "Fusion Routing creates a local VPN on this phone so other apps' TCP and " +
                 "UDP connections can leave over the links enabled in NetFusion.\n\n" +
+                "• Apps: ${settings.routingApps.summary()}.\n" +
                 "• Each connection is pinned to one link for its lifetime.\n" +
                 "• In BOOST mode other apps use Wi-Fi or Ethernet, with mobile data only when " +
                 "no fixed link works. In ALWAYS mode, with your mobile consent, new " +

@@ -186,6 +186,29 @@ class DownloadRegressionTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun `routing app selection survives a service stop and reload`() {
+        val context = testContext()
+        val store = SettingsStore(context)
+        assertEquals(RoutingApps(false, emptySet()), store.settings.value.routingApps)
+        val apps = RoutingApps(true, setOf("org.browser", "org.music"))
+        store.setRoutingApps(apps)
+        store.setFusionRouting(false)
+        assertEquals(apps, SettingsStore(context).settings.value.routingApps)
+    }
+
+    @Test fun `routing exclusions always include the vpn itself`() {
+        val apps = RoutingApps(false, setOf("org.browser", "org.vpn"))
+        assertEquals(setOf("org.browser", "org.vpn"), apps.filterPackages("org.vpn"))
+        assertEquals(setOf("org.vpn"), RoutingApps().filterPackages("org.vpn"))
+    }
+
+    @Test fun `routing includes exclude self and require a successfully added app`() {
+        val apps = RoutingApps(true, setOf("org.browser", "org.vpn"))
+        assertEquals(setOf("org.browser"), apps.filterPackages("org.vpn"))
+        assertFalse(apps.canStart(0))
+        assertTrue(apps.canStart(1))
+    }
+
     @Test fun `settings store persists fusion routing preference`() {
         val root = kotlin.io.path.createTempDirectory("settings-routing-test").toFile()
         try {

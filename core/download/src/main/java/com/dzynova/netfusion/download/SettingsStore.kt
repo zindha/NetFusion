@@ -6,6 +6,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+data class RoutingApps(
+    val includeOnly: Boolean = false,
+    val packages: Set<String> = emptySet(),
+) {
+    fun filterPackages(self: String): Set<String> =
+        if (includeOnly) packages - self else packages + self
+
+    // Android treats an empty allowlist as unrestricted routing.
+    fun canStart(added: Int): Boolean = !includeOnly || added > 0
+}
+
 data class AppSettings(
     val cellularAssist: Boolean = false,
     val wifiEnabled: Boolean = true,
@@ -25,6 +36,7 @@ data class AppSettings(
     val notifications: Boolean = true,
     /** Whether the user enabled Fusion Routing; the service itself starts only from the UI. */
     val fusionRouting: Boolean = false,
+    val routingApps: RoutingApps = RoutingApps(),
 ) {
     fun isEnabled(linkId: String): Boolean = when (linkId) {
         LinkIds.WIFI -> wifiEnabled
@@ -74,6 +86,9 @@ class SettingsStore(context: Context) {
 
     fun setFusionRouting(enabled: Boolean) = update { it.copy(fusionRouting = enabled) }
 
+    fun setRoutingApps(apps: RoutingApps) = update { it.copy(routingApps = apps) }
+
+    @Synchronized
     private fun update(transform: (AppSettings) -> AppSettings) {
         val next = transform(_settings.value)
         _settings.value = next
@@ -94,6 +109,8 @@ class SettingsStore(context: Context) {
             .putStringOrRemove(KEY_DOWNLOAD_TREE_URI, value.downloadTreeUri)
             .putBoolean(KEY_NOTIFICATIONS, value.notifications)
             .putBoolean(KEY_FUSION_ROUTING, value.fusionRouting)
+            .putBoolean("routing_include_only", value.routingApps.includeOnly)
+            .putStringSet("routing_packages", value.routingApps.packages)
             .apply()
     }
 
@@ -110,6 +127,10 @@ class SettingsStore(context: Context) {
         downloadTreeUri = prefs.getString(KEY_DOWNLOAD_TREE_URI, null),
         notifications = prefs.getBoolean(KEY_NOTIFICATIONS, true),
         fusionRouting = prefs.getBoolean(KEY_FUSION_ROUTING, false),
+        routingApps = RoutingApps(
+            prefs.getBoolean("routing_include_only", false),
+            prefs.getStringSet("routing_packages", null).orEmpty().toSet(),
+        ),
     )
 
     private fun android.content.SharedPreferences.getLongOrNull(key: String): Long? =

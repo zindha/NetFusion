@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import com.dzynova.netfusion.BuildConfig
 import com.dzynova.netfusion.R
 import com.dzynova.netfusion.download.AppSettings
+import com.dzynova.netfusion.download.RoutingApps
 import com.dzynova.netfusion.download.storageFolderLabel
 import java.io.File
 
@@ -48,6 +49,7 @@ fun SettingsScreen(
     routingActive: Boolean,
     routingStarting: Boolean,
     routingError: String?,
+    onRoutingApps: (RoutingApps) -> Unit,
     onNotifications: (Boolean) -> Unit,
     onRouting: (Boolean) -> Unit,
     onRetryRouting: () -> Unit,
@@ -275,6 +277,8 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
+            Spacer(Modifier.height(12.dp))
+            RoutingAppPicker(settings.routingApps, routingActive || routingStarting, onRoutingApps)
             Spacer(Modifier.height(12.dp))
             MiniButton(
                 label = "What it does and does not do",

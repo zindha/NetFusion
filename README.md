@@ -119,6 +119,12 @@ and relayed through real sockets bound to the chosen Android `Network`; UDP is r
 5-tuple, and DNS sent to the virtual resolver is rewritten to the pinned link's IPv4 DNS
 server (or `1.1.1.1` when Android reports none).
 
+- **Per-app routing** — Settings → Routing → Choose apps lists apps with launcher entries.
+  Search by name or package. **Include only** routes checked apps; **Exclude** lets checked
+  apps bypass the tunnel. The default is Exclude with nothing checked, which routes all
+  other apps. NetFusion always stays outside. Package names are saved locally and changes
+  apply on the next routing start. If no included package can be added, startup stops
+  with an error. Apps outside the tunnel bypass its caps, counters and mobile budget.
 - **Link policy** — BOOST mode (`Cellular joins: BOOST`, the default) or a lack of cellular
   consent keeps other apps on Wi-Fi/Ethernet whenever a fixed link is usable, with cellular
   only as a fallback when no fixed link works. ALWAYS mode (`Cellular joins: ALWAYS`) with
@@ -317,7 +323,7 @@ Verified on a Pixel 7 API 34 emulator:
 
 Automated checks at v1.0.3 (plus the Phase 2.1–2.5 additions on `main`):
 
-- 111 JUnit tests across 17 test suites (app 18, core/download 70, core/model 15, core/net
+- 114 JUnit tests across 17 test suites (app 18, core/download 73, core/model 15, core/net
   8), run for both debug and release variants. Coverage includes chunk planning and split
   candidates, `Content-Range` parsing, probe behaviour (range support, 200 fallback, gzip
   rejection, 416, header parsing), journal round-trips and split restoration, chunk merge and
@@ -352,7 +358,8 @@ built but have not been exercised on hardware).
 ## Known limitations and roadmap
 
 - **Fusion Routing (Beta)** — an optional local VPN in Settings. It captures IPv4 TCP and
-  UDP from every app except NetFusion; there is no per-app include/exclude picker yet. IPv6
+  UDP according to the saved app selection. Apps without launcher entries cannot be
+  selected individually. IPv6
   is rejected with an immediate unreachable reply so apps fall back to IPv4; ICMP ping and
   fragmented IPv4 packets are not relayed. Each flow is pinned to one link (no single-stream
   bonding), and flows on a lost or disabled link are reset so the app reconnects on a healthy
@@ -378,6 +385,12 @@ built but have not been exercised on hardware).
   is not writable there without legacy storage permissions.
 - **Non-blocking build notices** — the 16 lint warnings and the R8 Kotlin-metadata warnings
   remain; dependencies have not been broadly upgraded.
+
+### Phase 3 priorities
+
+After per-app routing, the planned order is live per-link traffic statistics, adaptive
+link selection for new connections, failover improvements, battery and memory optimization,
+then native IPv6 forwarding. Android device and emulator verification remains pending.
 
 ## License
 
