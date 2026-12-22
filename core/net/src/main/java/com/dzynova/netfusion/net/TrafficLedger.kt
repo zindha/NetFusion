@@ -5,16 +5,16 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import java.time.LocalDate
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Per-link byte accounting. Counted by the transfer engine (not TrafficStats, which
  * cannot attribute a socket to a link when two are active).
  */
-internal fun flushIfDirty(dirty: AtomicBoolean, persist: () -> Unit) {
+internal fun flushIfDirty(dirty: MutableStateFlow<Boolean>, persist: () -> Unit) {
     if (dirty.compareAndSet(true, false)) {
         persist()
     }
@@ -53,7 +53,11 @@ class TrafficLedger(
     private val _today = MutableStateFlow<Map<String, Long>>(emptyMap())
     val today: StateFlow<Map<String, Long>> = _today.asStateFlow()
 
-    private val dirty = AtomicBoolean(false)
+    private val dirty = MutableStateFlow(false)
+
+    suspend fun awaitChanges() {
+        dirty.first { it }
+    }
     private val reservations = mutableMapOf<String, Long>()
     // Only deltas need direction; restored daily totals are the first sample's baseline.
     private val uploads = mutableMapOf<String, AtomicLong>()
@@ -76,7 +80,7 @@ class TrafficLedger(
         if (bytes <= 0) return
         rollIfNeeded()
         counters.getOrPut(linkId) { AtomicLong() }.addAndGet(bytes)
-        dirty.set(true)
+        if (!dirty.value) dirty.value = true
     }
 
     @Synchronized
@@ -98,7 +102,7 @@ class TrafficLedger(
         if (budget != null && used + bytes > budget) return false
         if (upload) uploads.getOrPut(linkId) { AtomicLong() }.addAndGet(bytes)
         counters.getOrPut(linkId) { AtomicLong() }.addAndGet(bytes)
-        dirty.set(true)
+        if (!dirty.value) dirty.value = true
         return true
     }
 
@@ -133,13 +137,13 @@ class TrafficLedger(
         }
     }
 
-    /** Publishes the counters to the UI and persists them. Called a few times per second. */
+    /** Publish and persist only when a charge or date change has invalidated the snapshot. */
     @Synchronized
     fun flush() {
         rollIfNeeded()
-        val snapshot = counters.mapValues { it.value.get() }
-        _today.value = snapshot
         flushIfDirty(dirty) {
+            val snapshot = counters.mapValues { it.value.get() }
+            _today.value = snapshot
             val editor = prefs.edit()
             snapshot.forEach { (id, value) -> editor.putLong(key(id), value) }
             editor.apply()
@@ -151,7 +155,7 @@ class TrafficLedger(
         rollIfNeeded()
         clearCounters()
         prefs.edit().clear().putLong(KEY_DAY, day.get()).apply()
-        dirty.set(false)
+        dirty.value = false
         _today.value = emptyMap()
     }
 
@@ -167,7 +171,7 @@ class TrafficLedger(
             day.set(todayEpoch)
             clearCounters()
             reservations.clear()
-            dirty.set(true)
+            dirty.value = true
             prefs.edit().clear().putLong(KEY_DAY, todayEpoch).apply()
         }
     }

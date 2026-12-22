@@ -55,6 +55,48 @@ class VpnRoutingTest {
     }
 
     @Test
+    fun `transport checksums cover only the actual packet including odd payloads`() {
+        val source = IpPacket.addressOf("192.168.255.254")
+        val buffer = ByteArray(2048) { it.toByte() }
+        for (size in listOf(1, 17, 1400)) {
+            val udp = IpPacket.buildUdp(source, clientIp, 3000, 53, buffer, 9, payloadLength = size)
+            val tcp = IpPacket.buildTcp(source, clientIp, 3000, 443, 2, 3, TcpFlags.ACK, 1024, buffer.copyOf(size), 9)
+            for (packet in listOf(udp, tcp)) {
+                val pseudo = packet.copyOfRange(12, 20) + byteArrayOf(0, packet[9], 0, 0) + packet.copyOfRange(20, packet.size)
+                IpPacket.writeU16(pseudo, 10, packet.size - 20)
+                assertEquals(0, IpPacket.checksum(pseudo, 0, pseudo.size, 0))
+                assertEquals(0, IpPacket.checksum(packet, 0, 20, 0))
+            }
+            assertTrue(buffer.copyOf(size).contentEquals(requireNotNull(IpPacket.parseUdp(udp)).payload))
+            assertTrue(buffer.copyOf(size).contentEquals(requireNotNull(IpPacket.parseTcp(tcp)).payload))
+        }
+    }
+
+    @Test
+    fun `idle udp expiry closes the socket and releases a waiting writer`() {
+        DatagramSocket(0, InetAddress.getByName("127.0.0.1")).use { server ->
+            val writer = LinkedBlockingQueue<Thread>()
+            val finished = java.util.concurrent.CountDownLatch(1)
+            val gate = object : TrafficGate by AlwaysAllowGate {
+                override fun charge(link: OutboundLink, bytes: Int, upload: Boolean): Boolean {
+                    writer.offer(Thread.currentThread())
+                    return true
+                }
+            }
+            val flow = UdpFlow(FlowKey(clientIp, 42100, loopback, server.localPort, IpPacket.PROTOCOL_UDP),
+                QueueSink(), LoopbackLink(), gate, { 1 }, { finished.countDown() }, idleTimeoutMs = 500)
+            try {
+                assertTrue(flow.start())
+                flow.onPacket(byteArrayOf(42))
+                val worker = requireNotNull(writer.poll(2, TimeUnit.SECONDS))
+                assertTrue(finished.await(3, TimeUnit.SECONDS))
+                worker.join(1000)
+                assertFalse(worker.isAlive)
+            } finally { flow.close() }
+        }
+    }
+
+    @Test
     fun `udp packet round trips with an odd length payload`() {
         val payload = "hello".toByteArray()
         val packet = IpPacket.buildUdp(
@@ -507,6 +549,9 @@ class VpnRoutingTest {
         gate.assertRoundTrip()
         assertTrue("Expected FIN from the relay", receivedFin)
         forwarder.closeAll()
+        val writer = requireNotNull(gate.writer)
+        writer.join(1000)
+        assertFalse("TCP writer remained blocked after shutdown", writer.isAlive)
         runCatching { server.close() }
         serverThread.join(2000)
     }
@@ -618,9 +663,11 @@ class VpnRoutingTest {
     }
 
     private class RecordingGate : TrafficGate by AlwaysAllowGate {
+        @Volatile var writer: Thread? = null
         private val charges = java.util.concurrent.ConcurrentLinkedQueue<Pair<Boolean, Int>>()
 
         override fun charge(link: OutboundLink, bytes: Int, upload: Boolean): Boolean {
+            if (upload) writer = Thread.currentThread()
             charges.add(upload to bytes)
             return true
         }

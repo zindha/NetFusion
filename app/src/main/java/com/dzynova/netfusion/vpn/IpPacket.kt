@@ -74,13 +74,12 @@ object IpPacket {
         )
     }
 
-    fun buildIpv4(
+    private fun allocateIpv4(
         source: Int,
         destination: Int,
         protocol: Int,
         identification: Int,
-        payload: ByteArray,
-        payloadLength: Int = payload.size,
+        payloadLength: Int,
         ttl: Int = 64,
     ): ByteArray {
         val total = 20 + payloadLength
@@ -97,7 +96,6 @@ object IpPacket {
         writeU32Int(packet, 12, source)
         writeU32Int(packet, 16, destination)
         writeU16(packet, 10, checksum(packet, 0, 20, 0))
-        System.arraycopy(payload, 0, packet, 20, payloadLength)
         return packet
     }
 
@@ -155,30 +153,26 @@ object IpPacket {
         identification: Int,
         mss: Int? = null,
     ): ByteArray {
-        val options = if ((flags and TcpFlags.SYN) != 0 && mss != null) {
-            byteArrayOf(2, 4, ((mss ushr 8) and 0xFF).toByte(), (mss and 0xFF).toByte())
-        } else {
-            ByteArray(0)
-        }
-        val tcpHeaderLength = 20 + options.size
+        val synMss = mss?.takeIf { (flags and TcpFlags.SYN) != 0 }
+        val tcpHeaderLength = if (synMss == null) 20 else 24
         val tcpLength = tcpHeaderLength + payload.size
-        val segment = ByteArray(tcpLength)
-        writeU16(segment, 0, sourcePort)
-        writeU16(segment, 2, destinationPort)
-        writeU32(segment, 4, sequence)
-        writeU32(segment, 8, acknowledgement)
-        segment[12] = (((tcpHeaderLength / 4) shl 4) and 0xF0).toByte()
-        segment[13] = (flags and 0xFF).toByte()
-        writeU16(segment, 14, window.coerceIn(0, 0xFFFF))
-        writeU16(segment, 16, 0)
-        writeU16(segment, 18, 0)
-        System.arraycopy(options, 0, segment, 20, options.size)
-        System.arraycopy(payload, 0, segment, tcpHeaderLength, payload.size)
-        val tcpChecksum = transportChecksum(
-            source, destination, PROTOCOL_TCP, segment, 0, tcpLength,
-        )
-        writeU16(segment, 16, tcpChecksum)
-        return buildIpv4(source, destination, PROTOCOL_TCP, identification, segment, tcpLength)
+        val packet = allocateIpv4(source, destination, PROTOCOL_TCP, identification, tcpLength)
+        val start = 20
+        writeU16(packet, start, sourcePort)
+        writeU16(packet, start + 2, destinationPort)
+        writeU32(packet, start + 4, sequence)
+        writeU32(packet, start + 8, acknowledgement)
+        packet[start + 12] = ((tcpHeaderLength / 4) shl 4).toByte()
+        packet[start + 13] = flags.toByte()
+        writeU16(packet, start + 14, window.coerceIn(0, 0xFFFF))
+        if (synMss != null) {
+            packet[start + 20] = 2
+            packet[start + 21] = 4
+            writeU16(packet, start + 22, synMss)
+        }
+        System.arraycopy(payload, 0, packet, start + tcpHeaderLength, payload.size)
+        writeU16(packet, start + 16, transportChecksum(source, destination, PROTOCOL_TCP, packet, start, tcpLength))
+        return packet
     }
 
     fun parseUdp(data: ByteArray, offset: Int = 0, length: Int = data.size - offset): UdpDatagram? {
@@ -205,18 +199,20 @@ object IpPacket {
         destinationPort: Int,
         payload: ByteArray,
         identification: Int,
+        payloadLength: Int = payload.size,
     ): ByteArray {
-        val udpLength = 8 + payload.size
-        val datagram = ByteArray(udpLength)
-        writeU16(datagram, 0, sourcePort)
-        writeU16(datagram, 2, destinationPort)
-        writeU16(datagram, 4, udpLength)
-        writeU16(datagram, 6, 0)
-        System.arraycopy(payload, 0, datagram, 8, payload.size)
-        var sum = transportChecksum(source, destination, PROTOCOL_UDP, datagram, 0, udpLength)
+        require(payloadLength in 0..payload.size)
+        val udpLength = 8 + payloadLength
+        val packet = allocateIpv4(source, destination, PROTOCOL_UDP, identification, udpLength)
+        val start = 20
+        writeU16(packet, start, sourcePort)
+        writeU16(packet, start + 2, destinationPort)
+        writeU16(packet, start + 4, udpLength)
+        System.arraycopy(payload, 0, packet, start + 8, payloadLength)
+        var sum = transportChecksum(source, destination, PROTOCOL_UDP, packet, start, udpLength)
         if (sum == 0) sum = 0xFFFF
-        writeU16(datagram, 6, sum)
-        return buildIpv4(source, destination, PROTOCOL_UDP, identification, datagram, udpLength)
+        writeU16(packet, start + 6, sum)
+        return packet
     }
 
     private fun transportChecksum(
@@ -227,14 +223,10 @@ object IpPacket {
         offset: Int,
         length: Int,
     ): Int {
-        val pseudo = ByteArray(12 + length)
-        writeU32Int(pseudo, 0, source)
-        writeU32Int(pseudo, 4, destination)
-        pseudo[8] = 0
-        pseudo[9] = protocol.toByte()
-        writeU16(pseudo, 10, length)
-        System.arraycopy(segment, offset, pseudo, 12, length)
-        return checksum(pseudo, 0, pseudo.size, 0)
+        // Seed the checksum with the six IPv4 pseudo-header words, without copying data.
+        val initial = (source ushr 16) + (source and 0xFFFF) +
+            (destination ushr 16) + (destination and 0xFFFF) + protocol + length
+        return checksum(segment, offset, length, initial)
     }
 
     fun checksum(data: ByteArray, offset: Int, length: Int, initial: Int): Int {

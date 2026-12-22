@@ -5,7 +5,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
-import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -22,9 +22,12 @@ class UdpFlow(
     private val gate: TrafficGate,
     private val identification: () -> Int,
     private val onClosed: (UdpFlow) -> Unit,
+    private val idleTimeoutMs: Int = 60_000,
 ) {
     private val socket = DatagramSocket(null)
-    private val queue = LinkedBlockingQueue<ByteArray>()
+    private val queue = ArrayBlockingQueue<ByteArray>(MAX_QUEUED_DATAGRAMS)
+    private val idleNanos = TimeUnit.MILLISECONDS.toNanos(idleTimeoutMs.toLong())
+    @Volatile private var writerThread: Thread? = null
     private val closed = AtomicBoolean(false)
     private val notified = AtomicBoolean(false)
 
@@ -35,7 +38,7 @@ class UdpFlow(
             link.bind(socket)
             val target = destination()
             socket.connect(InetSocketAddress(target.first, target.second))
-            socket.soTimeout = 500
+            socket.soTimeout = idleTimeoutMs
             startThreads()
             true
         } catch (_: IOException) {
@@ -49,13 +52,12 @@ class UdpFlow(
 
     fun close() = finish()
 
+    /** Takes ownership of the independent payload allocated by IpPacket.parseUdp. */
     fun onPacket(payload: ByteArray) {
         if (closed.get()) return
         if (payload.isEmpty() || payload.size > MAX_PAYLOAD) return
         lastActive = System.nanoTime()
-        if (queue.size < MAX_QUEUED_DATAGRAMS) {
-            queue.offer(payload.copyOf())
-        }
+        queue.offer(payload)
     }
 
     private fun destination(): Pair<java.net.InetAddress, Int> {
@@ -71,11 +73,8 @@ class UdpFlow(
         val writer = Thread({
             try {
                 while (!closed.get()) {
-                    val payload = queue.poll(250, TimeUnit.MILLISECONDS) ?: continue
-                    if (System.nanoTime() - lastActive > IDLE_NANOS) {
-                        finish()
-                        return@Thread
-                    }
+                    val payload = queue.take()
+                    if (closed.get()) return@Thread
                     if (!gate.charge(link, payload.size, upload = true)) {
                         finish()
                         return@Thread
@@ -92,19 +91,25 @@ class UdpFlow(
                 Thread.currentThread().interrupt()
             }
         }, "vpn-udp-writer-${key.sourcePort}-${key.destinationPort}")
+        writerThread = writer
         writer.isDaemon = true
         writer.start()
 
         val receiver = Thread({
             val buffer = ByteArray(RECEIVE_BUFFER)
             val packet = DatagramPacket(buffer, buffer.size)
+            var timeoutMs = idleTimeoutMs
             while (!closed.get()) {
                 try {
+                    packet.length = buffer.size
                     socket.receive(packet)
                     lastActive = System.nanoTime()
+                    if (timeoutMs != idleTimeoutMs) {
+                        timeoutMs = idleTimeoutMs
+                        socket.soTimeout = timeoutMs
+                    }
                     val length = packet.length
                     if (length > MAX_PAYLOAD || length <= 0) continue
-                    val payload = buffer.copyOfRange(0, length)
                     if (!gate.usable(link) || !gate.charge(link, length, upload = false)) {
                         finish()
                         return@Thread
@@ -114,12 +119,23 @@ class UdpFlow(
                         destination = key.source,
                         sourcePort = key.destinationPort,
                         destinationPort = key.sourcePort,
-                        payload = payload,
+                        payload = buffer,
+                        payloadLength = length,
                         identification = identification(),
                     )
                     sink.send(response)
                 } catch (_: SocketTimeoutException) {
-                    if (System.nanoTime() - lastActive > IDLE_NANOS) {
+                    // Outgoing datagrams can extend the idle deadline during receive().
+                    val remaining = idleNanos - (System.nanoTime() - lastActive)
+                    if (remaining <= 0) {
+                        finish()
+                        return@Thread
+                    }
+                    timeoutMs = TimeUnit.NANOSECONDS.toMillis(remaining).coerceAtLeast(1).toInt()
+                    if (closed.get()) return@Thread
+                    try {
+                        socket.soTimeout = timeoutMs
+                    } catch (_: IOException) {
                         finish()
                         return@Thread
                     }
@@ -136,6 +152,7 @@ class UdpFlow(
     private fun finish() {
         if (!closed.compareAndSet(false, true)) return
         runCatching { socket.close() }
+        writerThread?.interrupt()
         queue.clear()
         if (notified.compareAndSet(false, true)) onClosed(this)
     }
@@ -144,6 +161,5 @@ class UdpFlow(
         const val MAX_PAYLOAD = 1400
         const val RECEIVE_BUFFER = 2048
         const val MAX_QUEUED_DATAGRAMS = 64
-        const val IDLE_NANOS = 60_000_000_000L
     }
 }

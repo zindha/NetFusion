@@ -19,6 +19,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.time.Duration
+import java.time.ZonedDateTime
 
 /** Manual composition root. One per process. */
 class AppContainer(context: Context) {
@@ -102,7 +105,13 @@ class AppContainer(context: Context) {
 
         scope.launch {
             while (true) {
-                kotlinx.coroutines.delay(5_000)
+                // Batch traffic writes, but wake at local midnight even on an idle day.
+                val now = ZonedDateTime.now()
+                val midnight = now.toLocalDate().plusDays(1).atStartOfDay(now.zone)
+                withTimeoutOrNull(Duration.between(now, midnight).toMillis().coerceAtLeast(1)) {
+                    ledger.awaitChanges()
+                    kotlinx.coroutines.delay(5_000)
+                }
                 ledger.flush()
             }
         }

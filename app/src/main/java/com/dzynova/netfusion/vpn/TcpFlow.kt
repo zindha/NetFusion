@@ -260,7 +260,8 @@ class TcpFlow(
         val thread = Thread({
             try {
                 while (!closed.get()) {
-                    val item = outboundQueue.poll(250, TimeUnit.MILLISECONDS) ?: continue
+                    val item = outboundQueue.take()
+                    if (closed.get()) return@Thread
                     when (item) {
                         is OutboundItem.Data -> {
                             if (!gate.charge(link, item.bytes.size, upload = true)) {

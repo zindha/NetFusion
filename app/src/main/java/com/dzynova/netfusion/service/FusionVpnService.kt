@@ -421,7 +421,7 @@ class FusionVpnService : VpnService() {
             if (!usable(link)) return false
             val settingsNow = container.settings.settings.value
             container.speedLimiter.acquireBlocking(settingsNow, link.id, bytes)
-            if (!usable(link)) return false
+            if (Thread.currentThread().isInterrupted || !usable(link)) return false
             val live = container.settings.settings.value
             val budget = if (link.isCellular) live.cellularDailyBudgetBytes else null
             return container.ledger.tryCharge(link.id, bytes.toLong(), budget, upload)

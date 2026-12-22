@@ -223,8 +223,13 @@ split across both links, and there is no remote relay of any kind.
 - **Daily cellular budget** — 0–20 GB (`NO LIMIT` at zero). Once reached, the cellular link
   is dropped from allocation and its in-flight reads stop; remaining work moves to other
   links.
-- **Daily counters** — traffic is tracked per link and persisted daily; counters can be reset
-  from Links or Settings.
+- **Daily counters** — traffic is tracked per link. The background writer waits for a
+  change before batching updates over five seconds, with a separate deadline for local
+  midnight. Active downloads can flush sooner. Reset counters from Links or Settings.
+- **Idle VPN flows** — TCP and UDP writers block until data arrives or the flow closes.
+  UDP receivers use the remaining 60-second idle window instead of polling twice a second.
+  The relay builds TCP and UDP replies directly in the final IPv4 packet buffer. Each flow
+  still uses dedicated threads. Battery and memory savings have not been measured on Android.
 
 ## Browser and session handoff
 
@@ -339,7 +344,7 @@ Verified on a Pixel 7 API 34 emulator:
 
 Automated checks at v1.0.3 (plus the Phase 2.1–2.5 additions on `main`):
 
-- 127 JUnit tests across 17 test suites (app 28, core/download 76, core/model 15, core/net
+- 130 JUnit tests across 17 test suites (app 30, core/download 77, core/model 15, core/net
   8), run for both debug and release variants. Coverage includes chunk planning and split
   candidates, `Content-Range` parsing, probe behaviour (range support, 200 fallback, gzip
   rejection, 416, header parsing), journal round-trips and split restoration, chunk merge and
@@ -353,7 +358,7 @@ Automated checks at v1.0.3 (plus the Phase 2.1–2.5 additions on `main`):
   IPv6 unreachable rejection, BOOST/ALWAYS/consent/budget link policy, notification status
   text for standby/budget/consent states, reset when no link is usable or a pinned link is
   lost, adaptive weighting, timeout recovery, stale samples, shared connect deadlines,
-  withdrawn backups, and loopback TCP/UDP relay and setup failover).
+  withdrawn backups, idle UDP expiry, writer shutdown, and loopback TCP/UDP relay and setup failover).
 - Lint: 0 errors and 16 non-blocking warnings per variant (dependency-update notices,
   icon/resource suggestions, backup rules, SDK suggestions, a SAM-instance warning in
   `DownloadService`, and one KTX suggestion).
@@ -405,9 +410,9 @@ built but have not been exercised on hardware).
 
 ### Phase 3 priorities
 
-Per-app routing, live per-link statistics, adaptive link selection and setup failover are
-implemented on `main`. Planned next: battery and memory optimization,
-then native IPv6 forwarding. Android device and emulator verification remains pending.
+Per-app routing, live per-link statistics, adaptive link selection, setup failover and
+idle worker and packet allocation improvements are implemented on `main`. Native IPv6
+forwarding is next. Android device and emulator verification remains pending.
 
 ## License
 

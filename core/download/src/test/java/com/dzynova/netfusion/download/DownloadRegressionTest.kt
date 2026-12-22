@@ -251,6 +251,25 @@ class DownloadRegressionTest {
         assertEquals(LinkTraffic(0, 0, 1400), ledger.sample(3100L).ratesSince(end)["wifi"])
     }
 
+    @Test fun `ledger sleeps when clean and wakes for traffic and rollover`() = runBlocking {
+        var day = LocalDate.now().toEpochDay()
+        val ledger = TrafficLedger(testContext()) { day }
+        ledger.flush()
+        assertNull(withTimeoutOrNull(100) { ledger.awaitChanges() })
+        ledger.add("wifi", 7)
+        withTimeout(1000) { ledger.awaitChanges() }
+        ledger.flush()
+        assertEquals(7L, ledger.today.value["wifi"])
+        assertTrue(ledger.tryCharge("wifi", 3, null, upload = true))
+        withTimeout(1000) { ledger.awaitChanges() }
+        ledger.flush()
+        assertEquals(10L, ledger.today.value["wifi"])
+        day++
+        ledger.flush()
+        assertTrue(ledger.today.value.isEmpty())
+        assertNull(withTimeoutOrNull(100) { ledger.awaitChanges() })
+    }
+
     @Test fun `manual reset and midnight discard previous rate baselines`() {
         var day = LocalDate.now().toEpochDay()
         val ledger = TrafficLedger(testContext()) { day }
