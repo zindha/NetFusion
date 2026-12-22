@@ -6,7 +6,9 @@ the host that serves the file.
 
 ## Download
 
-Current release: **v1.0.3** (versionCode 4), Android 8.0+ (API 26).
+Published release: **v1.0.3** (versionCode 4), Android 8.0+ (API 26).
+The features described below reflect `main`, which is preparing [v1.1.0](docs/releases/v1.1.0.md)
+(versionCode 5). The downloads below still contain v1.0.3.
 
 - [NetFusion-v1.0.3.apk](https://github.com/zindha/NetFusion/releases/download/v1.0.3/NetFusion-v1.0.3.apk)
   — signed minified release APK (3,674,699 bytes). Install directly on a device.
@@ -330,12 +332,11 @@ Release builds are minified with R8 and use resource shrinking. Release signing 
 `keyAlias`, `keyPassword`), or a file passed with
 `-Pnetfusion.signingProps=/path/to/file`. `storeFile` is resolved relative to the repo root,
 and the keystore itself is gitignored. Release signing requires a configured keystore;
-without one, Gradle cannot produce a signed release artifact. R8 prints Kotlin-metadata
-compatibility warnings during shrinking; they are non-blocking and the build succeeds.
+without one, Gradle cannot produce a signed release artifact.
 
 ## Status
 
-Verified on a Pixel 7 API 34 emulator:
+Earlier Pixel 7 API 34 emulator checks (before v1.1.0):
 
 - 40 MB range download completed with a matching MD5.
 - Pause at 85%, resume, completion with matching MD5.
@@ -345,7 +346,7 @@ Verified on a Pixel 7 API 34 emulator:
 - UI review of all four screens in light and dark themes, consent and tuning states, add-link
   sheet, browser download confirmation, and 130% display type.
 
-Automated checks at v1.0.3 (plus the Phase 2.1–2.5 additions on `main`):
+Automated checks for v1.1.0:
 
 - 136 JUnit tests across 17 test suites (app 36, core/download 77, core/model 15, core/net
   8), run for both debug and release variants. Coverage includes chunk planning and split
@@ -362,12 +363,11 @@ Automated checks at v1.0.3 (plus the Phase 2.1–2.5 additions on `main`):
   text for standby/budget/consent states, reset when no link is usable or a pinned link is
   lost, adaptive weighting, timeout recovery, stale samples, shared connect deadlines,
   withdrawn backups, idle UDP expiry, writer shutdown, and loopback TCP/UDP relay and setup failover).
-- Lint: 0 errors and 16 non-blocking warnings per variant (dependency-update notices,
-  icon/resource suggestions, backup rules, SDK suggestions, a SAM-instance warning in
-  `DownloadService`, and one KTX suggestion).
+- Offline lint: 0 errors and 9 warnings per variant (icon/resource suggestions, backup
+  rules, SDK suggestions, a SAM-instance warning in `DownloadService`, and one KTX
+  suggestion). Online dependency-update checks were excluded from this run.
 - Release artifacts built and signed with the upload key; `apksigner verify` passes
-  (APK Signature Scheme v2) and the AAB passes `jarsigner -verify`. Published v1.0.3 asset
-  checksums match the local builds.
+  (APK Signature Scheme v2) and the AAB passes `jarsigner -verify`.
 
 Not yet verified on physical hardware: real dual-radio handover on carrier networks,
 OEM-specific background restrictions, parallel transfers under real network contention,
@@ -414,8 +414,8 @@ built but have not been exercised on hardware).
 
 Per-app routing, live per-link statistics, adaptive link selection, setup failover,
 idle worker and packet allocation improvements, and dual-stack forwarding are implemented
-on `main`. Next: prepare the signed `v1.1.0` release. Android device and emulator
-verification remains pending.
+on `main`. The signed `v1.1.0` build is prepared for review. Publication and Android
+device and emulator verification remain pending.
 
 ## License
 
