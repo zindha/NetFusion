@@ -10,6 +10,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.dzynova.netfusion.AppContainer
 import com.dzynova.netfusion.download.AppSettings
+import com.dzynova.netfusion.download.FolderFailure
+import com.dzynova.netfusion.download.checkDownloadFolder
+import kotlinx.coroutines.withContext
 import com.dzynova.netfusion.download.DownloadRequestContext
 import com.dzynova.netfusion.download.RoutingApps
 import com.dzynova.netfusion.model.DownloadTask
@@ -130,7 +133,31 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setGlobalCap(bytesPerSecond: Long?) = container.settings.setGlobalCap(bytesPerSecond)
 
-    fun setDownloadTreeUri(uri: String?) = container.settings.setDownloadTreeUri(uri)
+    private val checkingFolder = MutableStateFlow(false)
+    val folderBusy: StateFlow<Boolean> = checkingFolder
+    private val folderFailure = MutableStateFlow<FolderFailure?>(null)
+    val folderError: StateFlow<FolderFailure?> = folderFailure
+
+    fun setDownloadTreeUri(uri: Uri?) {
+        if (checkingFolder.value) return
+        folderFailure.value = null
+        if (uri == null) {
+            container.settings.setDownloadTreeUri(null)
+            return
+        }
+        checkingFolder.value = true
+        viewModelScope.launch {
+            try {
+                val failure = withContext(Dispatchers.IO) {
+                    checkDownloadFolder(container.appContext.contentResolver, uri)
+                }
+                if (failure == null) container.settings.setDownloadTreeUri(uri.toString())
+                folderFailure.value = failure
+            } finally {
+                checkingFolder.value = false
+            }
+        }
+    }
 
     fun setNotifications(enabled: Boolean) = container.settings.setNotifications(enabled)
 

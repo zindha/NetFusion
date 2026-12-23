@@ -93,7 +93,10 @@ Release signing certificate SHA-256:
 - In Settings → Data → Downloads folder, Android's system folder picker (Storage Access
   Framework) can select another destination on Android 8+. New downloads then save directly
   in that folder using the app's persisted read/write grant; existing files stay where they
-  are, the grant can be reset to the default at any time, and no storage permission is added.
+  are, and you can switch back to the default at any time. On `main` (after v1.1.0),
+  NetFusion writes two bytes out of order to a temporary file, reopens it to verify the
+  contents, then deletes it and requests persistent access. If any step fails, the previous
+  destination stays selected. Previously saved folders are checked only when reselected.
 
 </details>
 

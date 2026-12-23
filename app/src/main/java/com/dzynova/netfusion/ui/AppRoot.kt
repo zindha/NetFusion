@@ -2,7 +2,6 @@ package com.dzynova.netfusion.ui
 
 import android.Manifest
 import android.app.Activity
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
@@ -100,15 +99,7 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
     val folderPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
-            }
-            vm.setDownloadTreeUri(uri.toString())
-        }
+        if (uri != null) vm.setDownloadTreeUri(uri)
     }
     val vpnConsent = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -224,6 +215,8 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
                     onDismissRoutingError = vm::clearRoutingError,
                     onResetTraffic = vm::resetTraffic,
                     onChooseFolder = { folderPicker.launch(null) },
+                    folderBusy = vm.folderBusy.collectAsStateWithLifecycle().value,
+                    folderError = vm.folderError.collectAsStateWithLifecycle().value,
                     onResetFolder = { vm.setDownloadTreeUri(null) },
                 )
             }

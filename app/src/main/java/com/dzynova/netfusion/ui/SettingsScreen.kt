@@ -41,6 +41,7 @@ import com.dzynova.netfusion.R
 import com.dzynova.netfusion.download.AppSettings
 import com.dzynova.netfusion.download.RoutingApps
 import com.dzynova.netfusion.download.storageFolderLabel
+import com.dzynova.netfusion.download.FolderFailure
 import java.io.File
 
 @Composable
@@ -57,6 +58,8 @@ fun SettingsScreen(
     onDismissRoutingError: () -> Unit,
     onResetTraffic: () -> Unit,
     onChooseFolder: () -> Unit,
+    folderBusy: Boolean,
+    folderError: FolderFailure?,
     onResetFolder: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -159,14 +162,24 @@ fun SettingsScreen(
                         )
                     }
                 }
-                MiniButton(label = "Change", onClick = onChooseFolder)
+                MiniButton(label = "Change", onClick = onChooseFolder, enabled = !folderBusy)
             }
             if (customFolder != null) {
-                MiniButton(label = "Use default folder", onClick = onResetFolder)
+                MiniButton(label = "Use default folder", onClick = onResetFolder, enabled = !folderBusy)
                 Spacer(Modifier.height(8.dp))
             }
+            if (folderError != null) {
+                val reason = when (folderError) {
+                    FolderFailure.ACCESS -> "Couldn’t verify random writes. Try a writable folder on your device or SD card."
+                    FolderFailure.CLEANUP -> "Couldn’t remove the test file. Delete NetFusion-check-*.tmp in the chosen folder and try another folder."
+                    FolderFailure.PERMISSION -> "Android couldn’t keep access. Choose the folder again and allow read and write access."
+                }
+                Text("Folder unchanged. $reason", color = colors.error, style = MaterialTheme.typography.bodySmall)
+            }
             Text(
-                if (customFolder != null) {
+                if (folderBusy) {
+                    "Checking folder access…"
+                } else if (customFolder != null) {
                     "New downloads are saved directly in the folder you chose. Existing files " +
                         "stay where they are. Android grants access through its folder picker, " +
                         "so NetFusion still needs no storage permission."
@@ -178,6 +191,8 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
+            if (!folderBusy) Text("Choosing a folder creates and removes a small test file.",
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
 
         item {
