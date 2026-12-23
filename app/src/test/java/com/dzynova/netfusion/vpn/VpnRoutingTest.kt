@@ -432,7 +432,43 @@ class VpnRoutingTest {
         }
     }
 
-    @Test fun `ipv6 extensions fragments and ping never open sockets`() {
+    private fun withOptions(packet: ByteArray, type: Int): ByteArray {
+        val header = byteArrayOf(packet[6], 0, 1, 2, 0, 0, 0, 0)
+        return (packet.copyOf(40) + header + packet.copyOfRange(40, packet.size)).also {
+            it[6] = type.toByte()
+            IpPacket.writeU16(it, 4, it.size - 40)
+        }
+    }
+
+    @Test fun `ipv6 options preserve transport bounds addresses and checksums`() {
+        val data = byteArrayOf(1, 2, 3)
+        val udp = IpPacket.buildUdp(client6, peer6, 1234, 53, data, 0)
+        val tcp = IpPacket.buildTcp(client6, peer6, 1234, 80, 12, 13, TcpFlags.ACK, 4000, data, 0)
+        for (kind in listOf(0, 60)) {
+            val packet = withOptions(udp, kind).also { it[42] = 30 }
+            assertTrue(data.contentEquals(requireNotNull(IpPacket.parseUdp(byteArrayOf(0) + packet, 1)).payload))
+            packet[24]++
+            assertNull(IpPacket.parseIp(packet))
+        }
+        val both = withOptions(withOptions(tcp, 60), 0)
+        assertTrue(data.contentEquals(requireNotNull(IpPacket.parseTcp(both)).payload))
+        both[both.lastIndex]++
+        assertNull(IpPacket.parseIp(both))
+    }
+
+    @Test fun `ipv6 rejects invalid order lengths padding and mandatory options`() {
+        val udp = IpPacket.buildUdp(client6, peer6, 1234, 53, byteArrayOf(1), 0)
+        val packet = withOptions(udp, 0)
+        for (kind in listOf(0, 60)) {
+            assertNull(IpPacket.parseIp(withOptions(packet, kind)))
+        }
+        assertNull(IpPacket.parseIp(withOptions(withOptions(udp, 60), 60)))
+        for ((index, value) in listOf(41 to 255, 42 to 64, 42 to 128, 42 to 192, 43 to 5, 44 to 1, 47 to 1, 40 to 44)) {
+            assertNull(IpPacket.parseIp(packet.copyOf().also { it[index] = value.toByte() }))
+        }
+    }
+
+    @Test fun `unsupported ipv6 extensions fragments and ping never open sockets`() {
         val relay = VpnForwarder(QueueSink(), { error("unsupported protocol") }, AlwaysAllowGate)
         for (next in listOf(0, 43, 44, 58, 60)) {
             val packet = IpPacket.buildUdp(client6, peer6, 1234, 53, byteArrayOf(1), 0)

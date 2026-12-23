@@ -426,7 +426,7 @@ fun SettingsScreen(
                 "• route through a relay or server of any kind\n" +
                 "• run without your explicit VPN permission\n" +
                 "• turn on automatically at boot\n" +
-                "• relay ping, fragmented packets or IPv6 extension headers\n\n" +
+                "• relay ping, fragments or IPv6 extensions beyond skippable Hop-by-Hop and Destination Options\n\n" +
                 "NetFusion's own downloads are excluded and keep fusing both links.",
             confirm = "Got it",
             onDismiss = { showRoutingInfo = false },

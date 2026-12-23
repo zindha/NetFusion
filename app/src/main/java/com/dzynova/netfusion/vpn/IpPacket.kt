@@ -92,22 +92,50 @@ object IpPacket {
                 offset + ip.headerLength, readU16(data, offset + 2) - ip.headerLength)
         }
         if (length < 40) return null
-        val size = readU16(data, offset + 4)
-        val protocol = data[offset + 6].toInt() and 0xff
-        val start = offset + 40
+        var size = readU16(data, offset + 4)
+        var protocol = data[offset + 6].toInt() and 0xff
+        val baseEnd = offset + 40
+        var start = baseEnd
         if (size > length - 40) return null
+        // At most one Hop-by-Hop header first, then one Destination Options header.
+        var destinationSeen = false
+        while ((protocol == 0 && start == baseEnd) || (protocol == 60 && !destinationSeen)) {
+            destinationSeen = protocol == 60
+            if (size < 8) return null
+            val bytes = ((data[start + 1].toInt() and 0xff) + 1) * 8
+            if (bytes > size || !skippableOptions(data, start + 2, start + bytes)) return null
+            protocol = data[start].toInt() and 0xff
+            start += bytes
+            size -= bytes
+        }
         when (protocol) {
             PROTOCOL_TCP -> if (size < 20) return null
             PROTOCOL_UDP -> if (size < 8 || readU16(data, start + 4) != size || readU16(data, start + 6) == 0) return null
-            else -> return null // No extension header traversal or reassembly.
+            else -> return null
         }
-        if (transportChecksum(data, start, size, protocol, true) != 0) return null
+        if (transportChecksum(data, start, size, protocol, true, baseEnd) != 0) return null
         // getByAddress normalizes IPv4-mapped addresses to Inet4Address. Never relay those as IPv6.
         val source = InetAddress.getByAddress(data.copyOfRange(offset + 8, offset + 24)) as? Inet6Address ?: return null
-        val destination = InetAddress.getByAddress(data.copyOfRange(offset + 24, start)) as? Inet6Address ?: return null
+        val destination = InetAddress.getByAddress(data.copyOfRange(offset + 24, baseEnd)) as? Inet6Address ?: return null
         if (source.isAnyLocalAddress || source.isMulticastAddress || destination.isAnyLocalAddress ||
             destination.isMulticastAddress || destination.isLinkLocalAddress) return null
         return IpHeader(source, destination, protocol, start, size)
+    }
+
+    private fun skippableOptions(data: ByteArray, start: Int, end: Int): Boolean {
+        var pos = start
+        while (pos < end) {
+            val type = data[pos++].toInt() and 0xff
+            if (type == 0) continue // Pad1
+            if (type >= 64 || pos == end) return false // Only action bits 00 allow skipping.
+            val length = data[pos++].toInt() and 0xff
+            if (length > end - pos) return false
+            if (type == 1) { // PadN must contain zeroes.
+                for (i in pos until pos + length) if (data[i].toInt() != 0) return false
+            }
+            pos += length
+        }
+        return true
     }
 
     private fun allocatePacket(
@@ -289,11 +317,12 @@ object IpPacket {
         length: Int,
         protocol: Int,
         ipv6: Boolean,
+        addressEnd: Int = offset,
     ): Int {
-        // Both emitted headers and accepted IPv6 headers end with the address pair.
+        // Extension headers lie between the addresses and transport, outside the checksum.
         var initial = protocol + length
-        var pos = offset - if (ipv6) 32 else 8
-        while (pos < offset) {
+        var pos = addressEnd - if (ipv6) 32 else 8
+        while (pos < addressEnd) {
             initial += readU16(segment, pos)
             pos += 2
         }

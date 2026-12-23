@@ -381,8 +381,10 @@ suffix, so it can sit next to a release install.
 
 - **Fusion Routing (Beta)** — an optional local VPN in Settings. It captures IPv4 and IPv6 TCP and
   UDP according to the saved app selection. Android can hide packages from the picker.
-  The v1.1.0 APK lists only apps with launcher entries. ICMP ping, fragmented packets and IPv6 extension headers are
-  unsupported. Each flow is pinned to one link (no single-stream
+  The v1.1.0 APK lists only launcher apps and rejects IPv6 extension headers. On `main`,
+  IPv6 TCP and UDP can carry one Hop-by-Hop header followed by one Destination Options
+  header, either optional, with padding or skippable options only. Other extensions,
+  fragments and ICMP ping remain unsupported. Each flow is pinned to one link (no single-stream
   bonding), and flows on a lost or disabled link are reset so the app reconnects on a healthy
   link. Virtual DNS is proxied through the pinned link; apps that hard-code their own DNS server
   bypass the virtual resolver but still travel over the tunnel. Routing does not start at
