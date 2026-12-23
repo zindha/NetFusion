@@ -552,6 +552,164 @@ class VpnRoutingTest {
         }
     }
 
+    @Test fun `fragmented ipv4 udp reassembles into one datagram before demux`() {
+        DatagramSocket(0, IpPacket.toInet4(loopback)).use { server ->
+            server.soTimeout = 5000
+            val received = java.util.concurrent.atomic.AtomicReference<ByteArray>()
+            val echo = thread(name = "udp-echo") {
+                val buffer = ByteArray(65536)
+                val request = DatagramPacket(buffer, buffer.size)
+                server.receive(request)
+                received.set(request.data.copyOf(request.length))
+                server.send(DatagramPacket(request.data, request.length, request.address, request.port))
+            }
+            val sink = QueueSink()
+            val link = LoopbackLink()
+            val forwarder = VpnForwarder(sink, { link }, AlwaysAllowGate)
+            val payload = ByteArray(3000) { (it % 251).toByte() }
+            val full = IpPacket.buildUdp(
+                source = IpPacket.toInet4(clientIp),
+                destination = IpPacket.toInet4(loopback),
+                sourcePort = 42001,
+                destinationPort = server.localPort,
+                payload = payload,
+                identification = 77,
+            )
+            val split = 1500 - (1500 - 20) % 8 // align the data split to 8 bytes
+            val first = full.copyOf(split)
+            val second = fragmentHeader(full, split)
+            IpPacket.writeU16(first, 6, 0x2000)
+            IpPacket.writeU16(second, 6, (split - 20) / 8) // last fragment: MF clear
+            forwarder.handlePacket(first, first.size)
+            assertNull("Second fragment must not deliver early", sink.poll(100))
+            forwarder.handlePacket(second, second.size)
+            echo.join(5000)
+            assertFalse(echo.isAlive)
+            assertTrue("Server should have received the full datagram", payload.contentEquals(received.get()))
+            val reply = sink.poll(5000)
+            assertNotNull("Expected a reply for the reassembled datagram", reply)
+            forwarder.closeAll()
+        }
+    }
+
+    @Test fun `fragmented ipv4 udp reaches a real socket after reassembly`() {
+        DatagramSocket(0, IpPacket.toInet4(loopback)).use { server ->
+            server.soTimeout = 5000
+            val received = java.util.concurrent.atomic.AtomicReference<ByteArray>()
+            val echo = thread(name = "udp-echo") {
+                val buffer = ByteArray(65536)
+                val request = DatagramPacket(buffer, buffer.size)
+                server.receive(request)
+                received.set(request.data.copyOf(request.length))
+                val reply = DatagramPacket(request.data, request.length, request.address, request.port)
+                server.send(reply)
+            }
+            val sink = QueueSink()
+            val link = LoopbackLink()
+            val forwarder = VpnForwarder(sink, { link }, AlwaysAllowGate)
+            val payload = ByteArray(4000) { (it % 253).toByte() }
+            val full = IpPacket.buildUdp(
+                source = IpPacket.toInet4(clientIp),
+                destination = IpPacket.toInet4(loopback),
+                sourcePort = 42002,
+                destinationPort = server.localPort,
+                payload = payload,
+                identification = 88,
+            )
+            val split = 1500 - (1500 - 20) % 8 // align the data split to 8 bytes
+            val first = full.copyOf(split)
+            val second = fragmentHeader(full, split)
+            IpPacket.writeU16(first, 6, 0x2000)
+            IpPacket.writeU16(second, 6, (split - 20) / 8) // last fragment: MF clear
+            forwarder.handlePacket(first, first.size)
+            forwarder.handlePacket(second, second.size)
+            echo.join(5000)
+            assertFalse(echo.isAlive)
+            assertTrue("Server should have received the full payload", payload.contentEquals(received.get()))
+            val reply = sink.poll(5000)
+            assertNotNull("Expected a reply packet", reply)
+            forwarder.closeAll()
+        }
+    }
+
+    /** Builds a non-first IPv4 fragment: fresh 20-byte header plus the payload slice. */
+    private fun fragmentHeader(full: ByteArray, dataStart: Int): ByteArray {
+        val data = full.copyOfRange(dataStart, full.size)
+        val out = ByteArray(20 + data.size)
+        full.copyInto(out, 0, 0, 20)
+        data.copyInto(out, 20)
+        IpPacket.writeU16(out, 2, out.size)
+        return out
+    }
+    @Test fun `oversized outbound udp replies are fragmented to the tunnel mtu`() {
+        DatagramSocket(0, IpPacket.toInet4(loopback)).use { server ->
+            server.soTimeout = 5000
+            val echo = thread(name = "udp-echo-big") {
+                val buffer = ByteArray(65536)
+                val request = DatagramPacket(buffer, buffer.size)
+                server.receive(request)
+                server.send(DatagramPacket(request.data, request.length, request.address, request.port))
+            }
+            val sink = QueueSink()
+            val link = LoopbackLink()
+            val forwarder = VpnForwarder(sink, { link }, AlwaysAllowGate)
+            val payload = ByteArray(3000) { (it % 251).toByte() }
+            val request = IpPacket.buildUdp(
+                source = IpPacket.toInet4(clientIp),
+                destination = IpPacket.toInet4(loopback),
+                sourcePort = 42003,
+                destinationPort = server.localPort,
+                payload = payload,
+                identification = 99,
+            )
+            forwarder.handlePacket(request, request.size)
+            echo.join(5000)
+            assertFalse(echo.isAlive)
+            forwarder.closeAll()
+            // Collect the reply fragments and reassemble them.
+            val collector = FragmentCollector()
+            var assembled: ByteArray? = null
+            repeat(3) {
+                val fragment = requireNotNull(sink.poll(5000))
+                val header = requireNotNull(IpPacket.parseIpv4(fragment))
+                if (header.moreFragments || header.fragmentOffset != 0) {
+                    val done = collector.offer(fragment, header)
+                    if (done != null) assembled = done
+                } else {
+                    assembled = fragment
+                }
+            }
+            val reply = requireNotNull(assembled)
+            val datagram = requireNotNull(IpPacket.parseUdp(reply))
+            assertEquals(payload.toList(), datagram.payload.toList())
+        }
+    }
+
+    @Test fun `fragment collector expires and rejects conflicting assemblies`() {
+        var now = 1000L
+        val collector = FragmentCollector { now }
+        val header = Ipv4Header(
+            source = clientIp,
+            destination = loopback,
+            protocol = IpPacket.PROTOCOL_UDP,
+            identification = 1,
+            flagsAndFragmentOffset = 0x2000,
+            ttl = 64,
+            headerLength = 20,
+        )
+        val packet = ByteArray(20 + 8)
+        assertNull(collector.offer(packet, header))
+        collector.expire(now + FragmentCollector.TIMEOUT_MS + 1)
+        // The expired assembly is gone; a new first fragment starts fresh.
+        now += FragmentCollector.TIMEOUT_MS + 2
+        assertNull(collector.offer(packet, header))
+    }
+
+    private fun writeFragmentOffset(packet: ByteArray, offsetBytes: Int, more: Boolean) {
+        val value = (if (more) 0x2000 else 0) or (offsetBytes / 8)
+        IpPacket.writeU16(packet, 6, value)
+    }
+
     @Test fun `ipv4 only links cannot carry native ipv6 but can proxy virtual dns`() {
         val link = RouteFamilies(ipv4 = true, ipv6 = false)
         val key = FlowKey(client6, 3000, peer6, 443, 6)

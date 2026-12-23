@@ -381,6 +381,74 @@ class DownloadRegressionTest {
 
     private val dataSha = "c97c29c7a71b392b437ee03fd17f09bb10b75e879466fc0eb757b2c4a78ac938"
 
+    @Test fun `scheduled links survive restart without probing and verify once due`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, repo, _, _, server, root ->
+            val due = System.currentTimeMillis() + 60000
+            val task = engine.submit(server.url("/file").toString(), expectedSha256 = dataSha, scheduledAt = due)
+            val restored = DownloadRepository(testContext(root))
+            restored.load()
+            assertEquals(task, restored.find(task.id))
+            engine.start()
+            engine.startDue(due - 1)
+            assertEquals(task, repo.find(task.id))
+            assertEquals(0, server.requestCount)
+            repeat(2) { server.enqueue(MockResponse().setBody("DATA")) }
+            engine.startDue(due)
+            engine.startDue(due)
+            val done = withTimeout(5000) { repo.tasks.first { it.single().isFinished }.single() }
+            assertEquals(DownloadStatus.COMPLETED, done.status)
+            assertNull(done.scheduledAt)
+            assertEquals(dataSha, done.expectedSha256)
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test fun `starting a scheduled link clears its persisted start time`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, repo, _, _, server, _ ->
+            val due = System.currentTimeMillis() + 60000
+            val task = engine.submit(server.url("/file").toString(), scheduledAt = due)
+            // The first request is the probe, the second the transfer itself.
+            server.enqueue(MockResponse().setBody("DATA"))
+            server.enqueue(MockResponse().setBody("DATA"))
+            engine.start()
+            engine.startDue(due)
+            val done = withTimeout(5000) { repo.tasks.first { it.single().isFinished }.single() }
+            assertNull(done.scheduledAt)
+            assertNull(repo.find(task.id)?.scheduledAt)
+        }
+    }
+
+    @Test fun `stale alarms ignore moved and canceled schedules and start now clears the date`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, repo, _, _, server, _ ->
+            val due = System.currentTimeMillis() + 60000
+            val url = server.url("/later").toString()
+            val first = engine.submit(url, scheduledAt = due)
+            val second = engine.submit(url, scheduledAt = due)
+            engine.reschedule(first.id, due + 1000)
+            engine.cancel(second.id)
+            withTimeout(2000) { repo.tasks.first { it.size == 1 } }
+            engine.startDue(due)
+            assertEquals(due + 1000, repo.find(first.id)?.scheduledAt)
+            assertEquals(0, engine.state.value.queuedCount)
+            engine.resume(first.id)
+            withTimeout(2000) { engine.state.first { it.queuedCount == 1 } }
+            assertNull(repo.find(first.id)?.scheduledAt)
+            assertNull(repo.find(second.id))
+        }
+    }
+
+    @Test fun `scheduling works offline and rejects invalid dates and addresses`() = runBlocking {
+        withEngine(Transport.CELLULAR) { engine, repo, _, _, server, _ ->
+            val due = System.currentTimeMillis() + 60000
+            val url = server.url("/file").toString()
+            assertTrue(runCatching { engine.submit(url, scheduledAt = 1L) }.isFailure)
+            assertTrue(runCatching { engine.submit("https://", scheduledAt = due) }.isFailure)
+            engine.submit(url, scheduledAt = due)
+            assertEquals(1, repo.tasks.value.size)
+            assertEquals(0, server.requestCount)
+        }
+    }
+
     @Test fun `malformed checksums fail before probing`() = runBlocking {
         withEngine(Transport.WIFI) { engine, _, _, _, server, _ ->
             for (invalid in listOf(dataSha.drop(1), dataSha + "0", "z".repeat(64))) {

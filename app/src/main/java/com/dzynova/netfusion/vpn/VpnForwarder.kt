@@ -22,9 +22,21 @@ class VpnForwarder(
     private val tcpFlows = ConcurrentHashMap<FlowKey, TcpFlow>()
     private val udpFlows = ConcurrentHashMap<FlowKey, UdpFlow>()
     private val ipIdentification = AtomicInteger(1)
+    private val fragments = FragmentCollector()
 
     fun handlePacket(packet: ByteArray, length: Int) {
         if (length <= 0 || length > packet.size) return
+        val ip4 = IpPacket.parseIpv4(packet, 0, length)
+        if (ip4 != null && (ip4.moreFragments || ip4.fragmentOffset != 0)) {
+            val assembled = fragments.offer(packet.copyOf(length), ip4) ?: return
+            val ip = IpPacket.parseIp(assembled, 0, assembled.size) ?: return
+            when (ip.protocol) {
+                IpPacket.PROTOCOL_TCP -> handleTcp(assembled, assembled.size, ip)
+                IpPacket.PROTOCOL_UDP -> handleUdp(assembled, assembled.size, ip)
+                else -> Unit
+            }
+            return
+        }
         val ip = IpPacket.parseIp(packet, 0, length) ?: return
         when (ip.protocol) {
             IpPacket.PROTOCOL_TCP -> handleTcp(packet, length, ip)

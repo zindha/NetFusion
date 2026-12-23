@@ -56,7 +56,8 @@ class UdpFlow(
     /** Takes ownership of the independent payload allocated by IpPacket.parseUdp. */
     fun onPacket(payload: ByteArray) {
         if (closed.get()) return
-        if (payload.isEmpty() || payload.size > MAX_PAYLOAD) return
+        // Reassembly upstream can deliver full datagrams, not just tunnel-sized ones.
+        if (payload.isEmpty() || payload.size > MAX_DATAGRAM) return
         lastActive = System.nanoTime()
         queue.offer(payload)
     }
@@ -102,7 +103,7 @@ class UdpFlow(
                         socket.soTimeout = timeoutMs
                     }
                     val length = packet.length
-                    if (length > MAX_PAYLOAD || length <= 0) continue
+                    if (length > MAX_DATAGRAM || length <= 0) continue
                     if (!gate.usable(link) || !gate.charge(link, length, upload = false)) {
                         finish()
                         return@Thread
@@ -116,7 +117,12 @@ class UdpFlow(
                         payloadLength = length,
                         identification = identification(),
                     )
-                    sink.send(response)
+                    // IPv6 replies stay whole; the relay caps them below the MTU.
+                    if (key.destination is java.net.Inet4Address) {
+                        for (fragment in IpPacket.fragmentUdp(response)) sink.send(fragment)
+                    } else {
+                        sink.send(response)
+                    }
                     download.delivered(link, length)
                 } catch (_: SocketTimeoutException) {
                     // Outgoing datagrams can extend the idle deadline during receive().
@@ -153,8 +159,8 @@ class UdpFlow(
     }
 
     private companion object {
-        const val MAX_PAYLOAD = 1400
-        const val RECEIVE_BUFFER = 2048
+        const val MAX_DATAGRAM = 65_507
+        const val RECEIVE_BUFFER = 65_600
         const val MAX_QUEUED_DATAGRAMS = 64
     }
 }

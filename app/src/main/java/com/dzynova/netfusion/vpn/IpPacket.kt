@@ -71,13 +71,17 @@ object IpPacket {
         val ihl = (data[offset].toInt() and 0x0F) * 4
         if (ihl < 20 || ihl > length) return null
         val totalLength = readU16(data, offset + 2)
-        if (totalLength < ihl || totalLength > length) return null
+        val flagsAndFragmentOffset = readU16(data, offset + 6)
+        val fragmented = (flagsAndFragmentOffset and 0x3FFF) != 0
+        // Fragments declare the full datagram length but arrive truncated.
+        val effectiveLength = if (fragmented) length else totalLength
+        if (effectiveLength < ihl || effectiveLength > length) return null
         return Ipv4Header(
             source = readU32Int(data, offset + 12),
             destination = readU32Int(data, offset + 16),
             protocol = data[offset + 9].toInt() and 0xFF,
             identification = readU16(data, offset + 4),
-            flagsAndFragmentOffset = readU16(data, offset + 6),
+            flagsAndFragmentOffset = flagsAndFragmentOffset,
             ttl = data[offset + 8].toInt() and 0xFF,
             headerLength = ihl,
         )
@@ -309,6 +313,38 @@ object IpPacket {
         if (sum == 0) sum = 0xFFFF
         writeU16(packet, start + 6, sum)
         return packet
+    }
+
+    /**
+     * Splits one IPv4 UDP packet into tunnel-sized fragments. The caller owns the
+     * input; fragments share no bytes with it. Only for IPv4 UDP, since TCP and
+     * IPv6 replies are capped below the MTU by the relay.
+     */
+    fun fragmentUdp(packet: ByteArray, mtu: Int = VpnConstants.MTU): List<ByteArray> {
+        require(packet.size >= 28 && (packet[0].toInt() ushr 4) == 4 && packet[9].toInt() == PROTOCOL_UDP)
+        if (packet.size <= mtu) return listOf(packet.copyOf())
+        // Fragment payload boundaries are multiples of eight from the data start.
+        // The UDP header belongs to the first fragment's data, like real IPv4.
+        val dataStart = 20
+        val chunk = (mtu - 20) - ((mtu - 20) % 8)
+        val data = packet.copyOfRange(dataStart, packet.size)
+        val fragments = mutableListOf<ByteArray>()
+        var offset = 0
+        while (offset < data.size) {
+            val end = minOf(offset + chunk, data.size)
+            val out = ByteArray(20 + (end - offset))
+            packet.copyInto(out, 0, 0, 20)
+            data.copyInto(out, 20, offset, end)
+            writeU16(out, 2, out.size)
+            writeU16(out, 4, readU16(packet, 4))
+            writeU16(out, 6, (if (end < data.size) 0x2000 else 0) or (offset / 8))
+            out[8] = packet[8]
+            writeU16(out, 10, 0)
+            writeU16(out, 10, checksum(out, 0, 20, 0))
+            fragments.add(out)
+            offset = end
+        }
+        return fragments
     }
 
     private fun transportChecksum(

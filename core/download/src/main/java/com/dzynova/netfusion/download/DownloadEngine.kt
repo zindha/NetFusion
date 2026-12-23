@@ -38,6 +38,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
@@ -83,6 +84,8 @@ class DownloadEngine(
     private val queue = Channel<String>(Channel.UNLIMITED)
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val queuedIds = ConcurrentHashMap.newKeySet<String>()
+    /** Due times for queued scheduled tasks; entries are removed when they leave the queue. */
+    private val scheduled = ConcurrentHashMap<String, Long>()
     private val linkRate = ConcurrentHashMap<String, Long>()
     private val networkFailures = AtomicInteger()
     private val requestContexts = ConcurrentHashMap<String, DownloadRequestContext>()
@@ -173,24 +176,36 @@ class DownloadEngine(
                     while (true) {
                         val id = queue.tryReceive().getOrNull() ?: break
                         queuedIds.remove(id)
+                        scheduled.remove(id)
                         transition(id, DownloadLifecycle.Action.PAUSE, halt)
                     }
                     publishState()
                 } else {
                     while (activeCount() < admissionLimit()) {
                         val id = queue.tryReceive().getOrNull() ?: break
+                        // Wait until a schedule is due; the queue check stops a due-enqueue
+                        // racing with the alarm between this check and dispatchQueued.
+                        if (synchronized(stateLock) { queuedIds.add(id) }) {
+                            val scheduledFor = scheduled[id]
+                            if (scheduledFor != null && scheduledFor > System.currentTimeMillis()) continue
+                        }
                         if (!dispatchQueued(id, admissionLimit())) break
                     }
-                }
-                if (config.adaptiveDownloads && config.parallelDownloads > 1 && halt == null && activeCount() > 0 &&
-                    (queuedIds.isNotEmpty() || adaptive.testingExtraSlot)) {
-                    val now = System.nanoTime()
-                    val due = sampleDue ?: (now + 2_000_000_000L).also { sampleDue = it }
-                    withTimeoutOrNull(((due - now) / 1_000_000L).coerceAtLeast(1L)) { wake.receive() }
-                } else {
-                    sampleDue = null
-                    networkFailures.set(0)
-                    wake.receive()
+                    // A scheduled task that is not in the dispatch queue yet still needs the
+                    // worker awake at its due time.
+                    val scheduleDelay = dueWithin()
+                    if (scheduleDelay != null && halt == null) {
+                        withTimeoutOrNull(scheduleDelay.coerceAtLeast(1L)) { wake.receive() }
+                    } else if (config.adaptiveDownloads && config.parallelDownloads > 1 && halt == null && activeCount() > 0 &&
+                        (queuedIds.isNotEmpty() || adaptive.testingExtraSlot)) {
+                        val now = System.nanoTime()
+                        val due = sampleDue ?: (now + 2_000_000_000L).also { sampleDue = it }
+                        withTimeoutOrNull(((due - now) / 1_000_000L).coerceAtLeast(1L)) { wake.receive() }
+                    } else {
+                        sampleDue = null
+                        networkFailures.set(0)
+                        wake.receive()
+                    }
                 }
             }
         }
@@ -216,10 +231,18 @@ class DownloadEngine(
         }
         val task = repo.tasks.value.firstOrNull { it.id == id } ?: run {
             queuedIds.remove(id)
+            scheduled.remove(id)
             return true
         }
         if (task.status != DownloadStatus.QUEUED) {
             queuedIds.remove(id)
+            scheduled.remove(id)
+            return true
+        }
+        val scheduledFor = scheduled[id]
+        if (scheduledFor != null && scheduledFor > System.currentTimeMillis()) {
+            // Still deferred. Keep the queued id and wait for the next schedule wake.
+            queue.trySend(id)
             return true
         }
         if (activeCount() >= minOf(limit, settings.settings.value.parallelDownloads) || activeRunFor(id) != null) {
@@ -228,6 +251,7 @@ class DownloadEngine(
             return false
         }
         queuedIds.remove(id)
+        scheduled.remove(id)
         val run = ActiveRun(
             taskId = id,
             fileName = task.fileName,
@@ -350,8 +374,34 @@ class DownloadEngine(
         url: String,
         requestContext: DownloadRequestContext? = null,
         expectedSha256: String? = null,
+        scheduledAt: Long? = null,
     ): DownloadTask {
         require(validOptionalSha256(expectedSha256.orEmpty())) { "Enter 64 hexadecimal characters for SHA-256." }
+        if (scheduledAt != null) require(scheduledAt > System.currentTimeMillis()) {
+            "Choose a future start time."
+        }
+        val parsedUrl = url.toHttpUrlOrNull() ?: throw IllegalArgumentException(
+            "Only http and https links are supported.",
+        )
+        if (scheduledAt != null) {
+            // Nothing network-dependent happens until the schedule is due: the
+            // metadata probe and the link/budget checks run at start time.
+            val task = DownloadTask(
+                id = UUID.randomUUID().toString(),
+                url = parsedUrl.toString(),
+                expectedSha256 = expectedSha256?.trim()?.takeIf { it.isNotEmpty() }?.lowercase(),
+                scheduledAt = scheduledAt,
+                fileName = parsedUrl.pathSegments.lastOrNull().orEmpty().ifEmpty { "download" },
+                status = DownloadStatus.QUEUED,
+                createdAt = System.currentTimeMillis(),
+            )
+            repo.add(task)
+            if (requestContext != null) requestContexts[task.id] = requestContext
+            scheduled[task.id] = scheduledAt
+            wake.trySend(Unit)
+            publishState()
+            return task
+        }
         // The user asking for a new transfer is a foreground action, so it lifts a halt
         // left by an earlier refusal; if Android still refuses the start, the pause
         // comes straight back with SERVICE_REFUSED.
@@ -404,12 +454,62 @@ class DownloadEngine(
             if (existing != null && existing.control == null) false else queuedIds.add(id)
         }
         if (!added) return
+        scheduled.remove(id)
         queue.trySend(id)
         wake.trySend(Unit)
         publishState()
+        scope.launch {
+            repo.update(id) { if (it.scheduledAt == null) it else it.copy(scheduledAt = null) }
+        }
     }
 
     fun pause(id: String) = pauseWith(id, reason = null)
+    /**
+     * A task's user-chosen start time. Queued tasks remain deferred until it is due;
+     * [dueWithin] is the next wake delay, or null when nothing scheduled is waiting.
+     */
+    fun dueWithin(nowMs: Long = System.currentTimeMillis()): Long? =
+        synchronized(stateLock) { scheduled.values.minOrNull() }?.let { (it - nowMs).coerceAtLeast(0L) }
+
+    /**
+     * Starts queued tasks whose schedule is due, then wakes the worker. Due ids move
+     * from the schedule map into the dispatch queue, because a scheduled task that was
+     * never enqueued cannot be seen by the queue-based worker loop.
+     */
+    fun startDue(nowMs: Long = System.currentTimeMillis()) {
+        val due = synchronized(stateLock) {
+            scheduled.keys.filter { scheduled[it] ?: Long.MAX_VALUE <= nowMs }
+        }
+        var woke = false
+        due.forEach { id ->
+            scheduled.remove(id)
+            queue.trySend(id)
+            woke = true
+            // The start time is spent; drop it from the persisted task too.
+            scope.launch {
+                repo.update(id) { if (it.scheduledAt == null) it else it.copy(scheduledAt = null) }
+            }
+        }
+        if (woke || due.isNotEmpty()) wake.trySend(Unit)
+    }
+
+    /** Moves a waiting schedule, or clears it with null. Returns the previous date. */
+    fun reschedule(id: String, dueMs: Long?): Long? {
+        require(dueMs == null || dueMs > System.currentTimeMillis()) { "Choose a future start time." }
+        val previous = synchronized(stateLock) {
+            val previous = scheduled[id]
+            if (dueMs == null) scheduled.remove(id) else scheduled[id] = dueMs
+            previous
+        }
+        if (previous == dueMs) return previous
+        scope.launch {
+            repo.update(id) { it.copy(scheduledAt = dueMs) }
+        }
+        // Wake the worker so dueWithin() recomputes; never force-start moved schedules.
+        wake.trySend(Unit)
+        publishState()
+        return previous
+    }
 
     /**
      * Pause because Android withdrew the foreground allowance ([PauseReason]). The reason
@@ -476,6 +576,7 @@ class DownloadEngine(
             requestPause(active, reason)
         } else {
             queuedIds.remove(id)
+            scheduled.remove(id)
             scope.launch {
                 transition(id, DownloadLifecycle.Action.PAUSE, reason)
                 publishState()
@@ -491,6 +592,7 @@ class DownloadEngine(
             active.job?.cancel()
         } else {
             queuedIds.remove(id)
+            scheduled.remove(id)
             scope.launch {
                 val path = repo.find(id)?.localPath
                 store.deleteTaskFiles(id, path)
@@ -500,17 +602,21 @@ class DownloadEngine(
         }
     }
 
+    /** Immediate retry, also clearing a waiting schedule. */
     fun retry(id: String) {
+        scheduled.remove(id)
         scope.launch {
             // RESUME re-queues a resting task (paused/failed/canceled); an already-running
             // or queued task is left alone, matching the lifecycle's guarded transition.
             transition(id, DownloadLifecycle.Action.RESUME)
+            repo.update(id) { if (it.scheduledAt == null) it else it.copy(scheduledAt = null) }
             enqueue(id)
         }
     }
 
     fun remove(id: String) {
         requestContexts.remove(id)
+        scheduled.remove(id)
         scope.launch {
             val path = repo.find(id)?.localPath
             store.deleteTaskFiles(id, path)

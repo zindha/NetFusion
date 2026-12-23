@@ -80,6 +80,13 @@ and reads the finished file in order, including any resumed chunks. A match show
 retry. If you entered the wrong checksum, add the link again with the correct one.
 Leave the field blank to skip the extra read. Built-in browser downloads skip this check.
 
+**Scheduled downloads** (on `main`, after v1.1.0): In **Add a direct link**, choose
+**Schedule for later** and pick a date and time. The task waits as SCHEDULED, makes no
+network request until due, and survives a restart. From **Downloads**, use **Start now**
+to begin immediately, **Reschedule** to move it, or **Cancel schedule** to keep the link
+without a start time. Android may delay the in-app scheduler; the task then starts on the
+next app launch.
+
 <details>
 <summary>How NetFusion splits, schedules and saves files</summary>
 
@@ -399,8 +406,10 @@ suffix, so it can sit next to a release install.
   UDP according to the saved app selection. Android can hide packages from the picker.
   The v1.1.0 APK lists only launcher apps and rejects IPv6 extension headers. On `main`,
   IPv6 TCP and UDP can carry one Hop-by-Hop header followed by one Destination Options
-  header, either optional, with padding or skippable options only. Other extensions,
-  fragments and ICMP ping remain unsupported. Each flow is pinned to one link (no single-stream
+  header, either optional, with padding or skippable options only. Other extensions and
+  ICMP ping remain unsupported. On `main`, inbound fragmented IPv4 UDP datagrams are
+  reassembled before delivery, and oversized outbound UDP replies are split to the tunnel
+  MTU; TCP stays unfragmented. Each flow is pinned to one link (no single-stream
   bonding), and flows on a lost or disabled link are reset so the app reconnects on a healthy
   link. Virtual DNS is proxied through the pinned link; apps that hard-code their own DNS server
   bypass the virtual resolver but still travel over the tunnel. Routing does not start at

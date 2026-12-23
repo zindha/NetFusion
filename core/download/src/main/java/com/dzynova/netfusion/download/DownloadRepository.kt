@@ -33,10 +33,12 @@ class DownloadRepository(context: Context) {
             }.getOrDefault(emptyList())
             _tasks.value = parsed
                 .map { task ->
-                    // A process death leaves an active task marked as running. Surface it as paused.
+                    // A process death leaves an active task marked as running. Surface it as
+                    // paused, except scheduled tasks, which keep waiting for their start time.
+                    val scheduled = task.scheduledAt != null
                     if (task.status == DownloadStatus.DOWNLOADING ||
                         task.status == DownloadStatus.PROBING ||
-                        task.status == DownloadStatus.QUEUED
+                        (task.status == DownloadStatus.QUEUED && !scheduled)
                     ) {
                         task.copy(status = DownloadStatus.PAUSED, autoResume = true)
                     } else {

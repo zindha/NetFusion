@@ -57,6 +57,8 @@ data class DownloadTask(
     /** Only interrupted/network-failed transfers may restart on connectivity changes. */
     val autoResume: Boolean = false,
     val expectedSha256: String? = null,
+    /** Optional one-time start date. Queued tasks remain deferred until it is due. */
+    val scheduledAt: Long? = null,
 ) {
     val progress: Float
         get() = if (totalBytes <= 0L) 0f else (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
