@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.net.Network
 import com.dzynova.netfusion.model.Chunk
 import com.dzynova.netfusion.model.DownloadLifecycle
+import com.dzynova.netfusion.model.PauseReason
 import com.dzynova.netfusion.model.DownloadStatus
 import com.dzynova.netfusion.model.DownloadTask
 import com.dzynova.netfusion.model.Transport
@@ -53,6 +54,35 @@ class DownloadRegressionTest {
         val method = DownloadEngine::class.java.getDeclaredMethod("linkIsUsableForAutoResume",
             AvailableLink::class.java, AppSettings::class.java, Map::class.java).apply { isAccessible = true }
         assertEquals(false, method.invoke(engine, link, AppSettings(), mapOf(link.id to link)))
+    }
+
+    @Test fun `one tap recovers interrupted and system paused files only once`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, repo, _, _, _, _ ->
+            val paused = DownloadTask(id = "manual", status = DownloadStatus.PAUSED)
+            repo.add(paused)
+            repo.add(paused.copy(id = "timeout", error = PauseReason.FOREGROUND_BUDGET))
+            repo.add(paused.copy(id = "blocked", error = PauseReason.SERVICE_REFUSED))
+            repo.add(paused.copy(id = "restored", autoResume = true))
+            repo.add(paused.copy(id = "failed", status = DownloadStatus.FAILED, autoResume = true))
+            repo.add(paused.copy(id = "canceled", status = DownloadStatus.CANCELED, autoResume = true))
+            engine.pauseAllForSystem(PauseReason.FOREGROUND_BUDGET)
+            assertTrue(engine.resumeInterrupted())
+            engine.resumeInterrupted()
+            withTimeout(3000) { engine.state.first { it.queuedCount == 3 } }
+            assertEquals(setOf("timeout", "blocked", "restored"), repo.tasks.value
+                .filter { it.status == DownloadStatus.QUEUED }.map { it.id }.toSet())
+            assertEquals(DownloadStatus.PAUSED, repo.find("manual")?.status)
+        }
+    }
+
+    @Test fun `one tap leaves system pause intact without cellular consent`() = runBlocking {
+        withEngine(Transport.CELLULAR) { engine, repo, _, _, _, _ ->
+            val task = DownloadTask(id = "blocked", status = DownloadStatus.PAUSED, error = PauseReason.SERVICE_REFUSED)
+            repo.add(task)
+            assertFalse(engine.resumeInterrupted())
+            assertEquals(task, repo.find(task.id))
+            assertEquals(0, engine.state.value.queuedCount)
+        }
     }
 
     @Test fun `initial connectivity observation preserves manual pause`() = runBlocking {

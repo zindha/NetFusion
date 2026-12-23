@@ -121,9 +121,13 @@ class DownloadEngine(
      * task's current status leaves it (and its error) untouched. Returns true when the
      * status changed.
      */
-    private suspend fun transition(id: String, action: DownloadLifecycle.Action, error: String? = null): Boolean {
+    private suspend fun transition(
+        id: String, action: DownloadLifecycle.Action, error: String? = null,
+        recoveryOnly: Boolean = false,
+    ): Boolean {
         var changed = false
         repo.update(id) {
+            if (recoveryOnly && !DownloadLifecycle.canRecover(it)) return@update it
             val next = DownloadLifecycle.transition(it.status, action)
             if (next != it.status) {
                 changed = true
@@ -408,6 +412,23 @@ class DownloadEngine(
     fun resume(id: String) {
         systemHaltReason = null
         retry(id)
+    }
+
+    /** A foreground gesture may lift an existing halt, but never a new refusal mid-batch. */
+    fun resumeInterrupted(): Boolean {
+        val candidates = repo.tasks.value.filter(DownloadLifecycle::canRecover)
+        if (candidates.isEmpty()) return true
+        if (usableLinks().isEmpty()) return false
+        systemHaltReason = null
+        scope.launch {
+            for (task in candidates) {
+                if (systemHaltReason != null || usableLinks().isEmpty()) break
+                if (transition(task.id, DownloadLifecycle.Action.RESUME, recoveryOnly = true)) {
+                    enqueue(task.id)
+                }
+            }
+        }
+        return true
     }
 
     private fun requestPause(run: ActiveRun, reason: String?) {

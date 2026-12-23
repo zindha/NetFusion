@@ -154,6 +154,7 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
                     links = links,
                     onPause = vm::pause,
                     onResume = vm::resume,
+                    onRecover = vm::resumeInterrupted,
                     onCancel = vm::cancel,
                     onOpen = { task -> vm.open(context, task) },
                     onAddLink = {

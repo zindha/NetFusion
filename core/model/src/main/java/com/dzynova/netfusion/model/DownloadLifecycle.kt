@@ -93,6 +93,10 @@ object DownloadLifecycle {
         }
     }
 
+    /** Explicit foreground recovery excludes manual pauses and ordinary failed downloads. */
+    fun canRecover(task: DownloadTask): Boolean = task.status == DownloadStatus.PAUSED &&
+        (task.autoResume || PauseReason.isSystem(task.error))
+
     /** A task that never finished and can be safely resumed after a process death. */
     fun isResumableAfterRestart(status: DownloadStatus): Boolean = when (status) {
         DownloadStatus.DOWNLOADING, DownloadStatus.PROBING, DownloadStatus.QUEUED -> true

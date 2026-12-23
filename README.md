@@ -243,8 +243,11 @@ split across both links, and there is no remote relay of any kind.
   for up to 60 seconds while a usable link comes up; interrupted tasks then auto-resume
   through the same consent and budget gates. Android 15+ forbids `BOOT_COMPLETED` receivers
   from launching `dataSync` foreground services, so the boot receiver is disabled there.
-  Restored tasks still come back paused with auto-resume eligibility, and user-paused and
-  system-paused tasks are never picked up.
+  Restored tasks remain eligible for connectivity auto-resume. On Android 15+ with a build
+  from `main`, open **Downloads → Resume interrupted downloads** to requeue remaining
+  interrupted transfers and those paused by Android's time limit or service refusal.
+  This action covers all filters and respects the parallel limit. If no link is eligible,
+  check Links and the mobile data budget, then try again. Manual pauses stay paused.
 - Chunks send `If-Range` with the stored validator, and each response's ETag/Last-Modified and
   total size are checked. If the remote file changes, partial state is removed and the task
   fails with a clear message rather than writing a corrupt file.
@@ -404,7 +407,8 @@ suffix, so it can sit next to a release install.
 - **Boot auto-resume is disabled on Android 15+** — Android forbids `BOOT_COMPLETED`
   receivers from launching `dataSync` foreground services, so the boot receiver is disabled
   on API 35+. On Android 8–14 it resumes interrupted transfers after reboot; restored tasks
-  stay eligible for the existing connectivity auto-resume path on newer releases.
+  stay eligible for connectivity auto-resume on newer releases. The one-tap recovery
+  action on `main` requires opening the app and is absent from v1.1.0.
 - **Session handoff is memory-only** — an authenticated task restored after process death may
   need to be resubmitted from the browser to restore its session.
 - **Budget accounting** counts download body bytes and VPN payloads charged in both

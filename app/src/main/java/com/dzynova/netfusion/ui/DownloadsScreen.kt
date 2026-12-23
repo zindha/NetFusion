@@ -83,6 +83,7 @@ import com.dzynova.netfusion.model.EngineState
 import com.dzynova.netfusion.model.FileCategory
 import com.dzynova.netfusion.model.LinkSnapshot
 import com.dzynova.netfusion.model.PauseReason
+import com.dzynova.netfusion.model.DownloadLifecycle
 import com.dzynova.netfusion.model.TaskSection
 import com.dzynova.netfusion.model.Transport
 import kotlin.math.max
@@ -105,6 +106,7 @@ fun DownloadsScreen(
     links: List<LinkSnapshot>,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
+    onRecover: () -> Boolean,
     onCancel: (String) -> Unit,
     onOpen: (DownloadTask) -> Unit,
     onAddLink: () -> Unit,
@@ -127,6 +129,7 @@ fun DownloadsScreen(
     )
 
     val visible = tasks.filter { filter.matches(it) }
+    val recoverable = if (android.os.Build.VERSION.SDK_INT >= 35) tasks.count(DownloadLifecycle::canRecover) else 0
     val active = visible.filter { it.section == TaskSection.ACTIVE }
     val waiting = visible.filter { it.section == TaskSection.QUEUE }
     val finished = visible.filter { it.section == TaskSection.FINISHED }
@@ -163,6 +166,24 @@ fun DownloadsScreen(
         item {
             Panel {
                 ChannelPanel(links)
+            }
+        }
+
+        if (recoverable > 0) {
+            item(key = "interrupted") {
+                var blocked by remember { mutableStateOf(false) }
+                Panel {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(if (recoverable == 1) "1 interrupted download" else "$recoverable interrupted downloads",
+                            style = MaterialTheme.typography.titleMedium)
+                        Text(if (blocked) "No usable connection. Check Links and your mobile data budget, then try again."
+                            else "Resume across all filters. Downloads you paused will stay paused.",
+                            style = MaterialTheme.typography.bodyMedium)
+                        androidx.compose.material3.Button(onClick = { blocked = !onRecover() }) {
+                            Text("Resume interrupted downloads")
+                        }
+                    }
+                }
             }
         }
 

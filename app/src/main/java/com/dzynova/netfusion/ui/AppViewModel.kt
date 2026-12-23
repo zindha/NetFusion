@@ -112,6 +112,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     fun pause(id: String) = container.engine.pause(id)
 
     fun resume(id: String) = container.engine.resume(id)
+    fun resumeInterrupted() = container.engine.resumeInterrupted()
 
     fun cancel(id: String) = container.engine.cancel(id)
 
