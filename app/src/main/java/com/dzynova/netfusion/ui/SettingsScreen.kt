@@ -8,6 +8,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,6 +55,7 @@ fun SettingsScreen(
     routingError: String?,
     onRoutingApps: (RoutingApps) -> Unit,
     onAdaptiveRouting: (Boolean) -> Unit,
+    onParallelDownloads: (Int) -> Unit,
     onNotifications: (Boolean) -> Unit,
     onRouting: (Boolean) -> Unit,
     onRetryRouting: () -> Unit,
@@ -123,6 +127,22 @@ fun SettingsScreen(
 
         item {
             SectionHeader(title = "Data", index = "02", trailing = "On device")
+
+            Text("Simultaneous downloads", style = MaterialTheme.typography.titleSmall)
+            Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (count in AppSettings.PARALLEL_RANGE) {
+                    FilterChip(
+                        selected = settings.parallelDownloads == count,
+                        onClick = { onParallelDownloads(count) },
+                        label = { Text("$count", Modifier.fillMaxWidth(), textAlign = TextAlign.Center) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            Text("Raising the limit starts queued files. Lowering it lets active downloads finish.",
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            Spacer(Modifier.height(12.dp))
+            Hairline()
 
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),

@@ -162,6 +162,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     fun setNotifications(enabled: Boolean) = container.settings.setNotifications(enabled)
 
     fun setAdaptiveRouting(enabled: Boolean) = container.settings.setAdaptiveRouting(enabled)
+    fun setParallelDownloads(count: Int) = container.settings.setParallelDownloads(count)
 
     fun setRoutingApps(apps: RoutingApps) =
         container.settings.setRoutingApps(apps)

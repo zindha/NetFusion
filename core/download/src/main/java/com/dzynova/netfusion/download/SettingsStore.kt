@@ -38,7 +38,13 @@ data class AppSettings(
     val fusionRouting: Boolean = false,
     val routingApps: RoutingApps = RoutingApps(),
     val adaptiveRouting: Boolean = true,
+    val parallelDownloads: Int = DEFAULT_PARALLEL_DOWNLOADS,
 ) {
+    companion object {
+        const val DEFAULT_PARALLEL_DOWNLOADS = 3
+        val PARALLEL_RANGE = 1..5
+    }
+
     fun isEnabled(linkId: String): Boolean = when (linkId) {
         LinkIds.WIFI -> wifiEnabled
         LinkIds.CELLULAR -> cellularEnabled
@@ -91,6 +97,10 @@ class SettingsStore(context: Context) {
 
     fun setAdaptiveRouting(enabled: Boolean) = update { it.copy(adaptiveRouting = enabled) }
 
+    fun setParallelDownloads(count: Int) = update {
+        it.copy(parallelDownloads = count.coerceIn(AppSettings.PARALLEL_RANGE))
+    }
+
     @Synchronized
     private fun update(transform: (AppSettings) -> AppSettings) {
         val next = transform(_settings.value)
@@ -113,6 +123,7 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_NOTIFICATIONS, value.notifications)
             .putBoolean(KEY_FUSION_ROUTING, value.fusionRouting)
             .putBoolean(KEY_ADAPTIVE_ROUTING, value.adaptiveRouting)
+            .putInt(KEY_PARALLEL, value.parallelDownloads)
             .putBoolean("routing_include_only", value.routingApps.includeOnly)
             .putStringSet("routing_packages", value.routingApps.packages)
             .apply()
@@ -132,6 +143,8 @@ class SettingsStore(context: Context) {
         notifications = prefs.getBoolean(KEY_NOTIFICATIONS, true),
         fusionRouting = prefs.getBoolean(KEY_FUSION_ROUTING, false),
         adaptiveRouting = prefs.getBoolean(KEY_ADAPTIVE_ROUTING, true),
+        parallelDownloads = prefs.getInt(KEY_PARALLEL, AppSettings.DEFAULT_PARALLEL_DOWNLOADS)
+            .coerceIn(AppSettings.PARALLEL_RANGE),
         routingApps = RoutingApps(
             prefs.getBoolean("routing_include_only", false),
             prefs.getStringSet("routing_packages", null).orEmpty().toSet(),
@@ -163,5 +176,6 @@ class SettingsStore(context: Context) {
         const val KEY_NOTIFICATIONS = "notifications"
         const val KEY_FUSION_ROUTING = "fusion_routing"
         const val KEY_ADAPTIVE_ROUTING = "adaptive_routing"
+        const val KEY_PARALLEL = "parallel_downloads"
     }
 }

@@ -58,7 +58,7 @@ import kotlin.math.round
 /**
  * The fusion downloader.
  *
- * Up to [MAX_PARALLEL_DOWNLOADS] tasks run at once, chunked over every link the user
+ * Up to [AppSettings.parallelDownloads] tasks run at once, chunked over every link the user
  * allows. Work is pulled from a shared queue by per-link workers, so a fast link naturally
  * takes more chunks. Chunk failures are retried, a link that fails three times is dropped,
  * and the journal makes a kill resumable. Speed caps and byte budgets are shared across all
@@ -139,6 +139,12 @@ class DownloadEngine(
         if (loopJob?.isActive == true) return
         watchConnectivity()
         loopJob = scope.launch {
+            // Wake an idle queue on increases. Lower limits only affect new admissions.
+            launch {
+                settings.settings.map { it.parallelDownloads }.distinctUntilChanged().collect {
+                    wake.trySend(Unit)
+                }
+            }
             while (isActive) {
                 val halt = systemHaltReason
                 if (halt != null) {
@@ -149,7 +155,7 @@ class DownloadEngine(
                     }
                     publishState()
                 } else {
-                    while (activeCount() < MAX_PARALLEL_DOWNLOADS) {
+                    while (activeCount() < settings.settings.value.parallelDownloads) {
                         val id = queue.tryReceive().getOrNull() ?: break
                         if (!dispatchQueued(id)) break
                     }
@@ -185,7 +191,7 @@ class DownloadEngine(
             queuedIds.remove(id)
             return true
         }
-        if (activeCount() >= MAX_PARALLEL_DOWNLOADS || activeRunFor(id) != null) {
+        if (activeCount() >= settings.settings.value.parallelDownloads || activeRunFor(id) != null) {
             // Keep the id queued; finishRun sends a wake when the slot/old run clears.
             queue.trySend(id)
             return false
@@ -1324,7 +1330,6 @@ class DownloadEngine(
         const val READ_BUFFER = 64 * 1024
         const val MAX_PER_LINK = 4
         const val MAX_TOTAL_WORKERS = 6
-        const val MAX_PARALLEL_DOWNLOADS = 3
         const val STALL_TIMEOUT_MS = 45_000L
     }
 }

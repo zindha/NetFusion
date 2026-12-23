@@ -62,7 +62,7 @@ Release signing certificate SHA-256:
 | | What you can do |
 | :--- | :--- |
 | **Multi-link downloads** | Use Wi-Fi and mobile data together when the file host supports range requests. |
-| **Transfer queue** | Download up to three files at once and pause or resume each independently. |
+| **Transfer queue** | Download three files at once by default. On `main`, choose from one to five. |
 | **Data controls** | Set a daily mobile budget and speed limits for individual links or all transfers. |
 | **Live statistics** | See upload and download rates, daily usage and each link's share of a transfer. |
 | **Fusion Routing · Beta** | Choose which apps use the local VPN. Each IPv4 or IPv6 connection stays on one link. |
@@ -82,7 +82,9 @@ Release signing certificate SHA-256:
   faster link naturally takes more work (up to 6 workers per transfer, at most 4 per link).
 - Progress, per-link share, live speed, and ETA are shown for each running transfer, with
   aggregate throughput and per-link share across all active transfers.
-- Up to three transfers run at once; additional downloads wait in the queue. Per-link and
+- On `main` (after v1.1.0), **Settings → Data → Simultaneous downloads** saves a limit
+  of 1–5 files (default 3). Raising it starts queued files immediately. Lowering it lets
+  active downloads finish and waits for a free slot under the new limit. Per-link and
   global speed caps, the daily cellular budget, and daily counters are shared across every
   active transfer.
 - Completed files land in the shared Downloads folder under `Download/NetFusion/<category>`
@@ -396,8 +398,8 @@ suffix, so it can sit next to a release install.
   read/write document access for ranged chunks (local storage and SD cards do); cloud
   document providers may not support this. New downloads use the chosen folder, while
   existing files and active transfers keep their original destination.
-- **Three parallel transfers** — up to three downloads run at once; additional downloads
-  wait in the queue. Each active transfer has its own worker pool, while the links' speed
+- **Parallel transfers** — v1.1.0 has a fixed limit of three. On `main`, higher limits
+  can increase memory and connection use. Each active transfer has its own worker pool, while the links' speed
   caps, daily budget, and counters are shared across them.
 - **Boot auto-resume is disabled on Android 15+** — Android forbids `BOOT_COMPLETED`
   receivers from launching `dataSync` foreground services, so the boot receiver is disabled

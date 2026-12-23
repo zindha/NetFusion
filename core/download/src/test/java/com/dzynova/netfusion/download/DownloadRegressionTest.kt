@@ -537,7 +537,47 @@ class DownloadRegressionTest {
         }
     }
 
-    @Test fun `parallel slots are bounded to three active downloads`() = runBlocking {
+    @Test fun `parallel limit defaults to three and persists within bounds`() {
+        val context = testContext()
+        val settings = SettingsStore(context)
+        assertEquals(3, settings.settings.value.parallelDownloads)
+        for ((input, expected) in listOf(0 to 1, 4 to 4, 12 to 5)) {
+            settings.setParallelDownloads(input)
+            assertEquals(expected, SettingsStore(context).settings.value.parallelDownloads)
+        }
+    }
+
+    @Test fun `raising the limit wakes queued files and lowering drains active files`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, repo, _, settings, server, _ ->
+            settings.setParallelDownloads(1)
+            engine.start()
+            for (index in 1..6) {
+                server.enqueue(MockResponse().setResponseCode(206)
+                    .setHeader("Content-Range", "bytes 0-1023/1024")
+                    .setBody("A".repeat(1024)).throttleBody(64, 100, TimeUnit.MILLISECONDS))
+                val task = DownloadTask(id = "live-$index", url = server.url("/$index").toString(),
+                    fileName = "$index.bin", totalBytes = 1024, chunkSize = 1024, totalChunks = 1)
+                repo.add(task)
+                engine.enqueue(task.id)
+            }
+            suspend fun awaitSlots(active: Int, queued: Int) = withTimeout(3000) {
+                engine.state.first { it.activeTransfers.size == active && it.queuedCount == queued }
+            }
+            awaitSlots(1, 5)
+            settings.setParallelDownloads(5)
+            awaitSlots(5, 1)
+            settings.setParallelDownloads(1)
+            engine.pause("live-1")
+            awaitSlots(4, 1)
+            assertNull(withTimeoutOrNull(250) { engine.state.first { it.queuedCount == 0 } })
+            withTimeout(8000) {
+                repo.tasks.first { tasks -> tasks.count { it.status == DownloadStatus.COMPLETED } == 5 }
+            }
+            assertEquals(DownloadStatus.PAUSED, repo.find("live-1")?.status)
+        }
+    }
+
+    @Test fun `parallel slots default to three active downloads`() = runBlocking {
         withEngine(Transport.WIFI) { engine, repo, _, _, server, _ ->
             repeat(4) { index ->
                 server.enqueue(MockResponse().setResponseCode(206)
