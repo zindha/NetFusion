@@ -39,6 +39,7 @@ data class AppSettings(
     val routingApps: RoutingApps = RoutingApps(),
     val adaptiveRouting: Boolean = true,
     val parallelDownloads: Int = DEFAULT_PARALLEL_DOWNLOADS,
+    val adaptiveDownloads: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_PARALLEL_DOWNLOADS = 3
@@ -101,6 +102,8 @@ class SettingsStore(context: Context) {
         it.copy(parallelDownloads = count.coerceIn(AppSettings.PARALLEL_RANGE))
     }
 
+    fun setAdaptiveDownloads(enabled: Boolean) = update { it.copy(adaptiveDownloads = enabled) }
+
     @Synchronized
     private fun update(transform: (AppSettings) -> AppSettings) {
         val next = transform(_settings.value)
@@ -124,6 +127,7 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_FUSION_ROUTING, value.fusionRouting)
             .putBoolean(KEY_ADAPTIVE_ROUTING, value.adaptiveRouting)
             .putInt(KEY_PARALLEL, value.parallelDownloads)
+            .putBoolean(KEY_ADAPTIVE_DOWNLOADS, value.adaptiveDownloads)
             .putBoolean("routing_include_only", value.routingApps.includeOnly)
             .putStringSet("routing_packages", value.routingApps.packages)
             .apply()
@@ -145,6 +149,7 @@ class SettingsStore(context: Context) {
         adaptiveRouting = prefs.getBoolean(KEY_ADAPTIVE_ROUTING, true),
         parallelDownloads = prefs.getInt(KEY_PARALLEL, AppSettings.DEFAULT_PARALLEL_DOWNLOADS)
             .coerceIn(AppSettings.PARALLEL_RANGE),
+        adaptiveDownloads = prefs.getBoolean(KEY_ADAPTIVE_DOWNLOADS, false),
         routingApps = RoutingApps(
             prefs.getBoolean("routing_include_only", false),
             prefs.getStringSet("routing_packages", null).orEmpty().toSet(),
@@ -177,5 +182,6 @@ class SettingsStore(context: Context) {
         const val KEY_FUSION_ROUTING = "fusion_routing"
         const val KEY_ADAPTIVE_ROUTING = "adaptive_routing"
         const val KEY_PARALLEL = "parallel_downloads"
+        const val KEY_ADAPTIVE_DOWNLOADS = "adaptive_downloads"
     }
 }

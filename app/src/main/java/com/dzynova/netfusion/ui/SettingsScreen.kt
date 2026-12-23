@@ -56,6 +56,7 @@ fun SettingsScreen(
     onRoutingApps: (RoutingApps) -> Unit,
     onAdaptiveRouting: (Boolean) -> Unit,
     onParallelDownloads: (Int) -> Unit,
+    onAdaptiveDownloads: (Boolean) -> Unit,
     onNotifications: (Boolean) -> Unit,
     onRouting: (Boolean) -> Unit,
     onRetryRouting: () -> Unit,
@@ -139,8 +140,24 @@ fun SettingsScreen(
                     )
                 }
             }
-            Text("Raising the limit starts queued files. Lowering it lets active downloads finish.",
+            Text(if (settings.adaptiveDownloads) "Adaptive downloads can use up to this many slots."
+                else "Raising the limit starts queued files. Lowering it lets active downloads finish.",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Adaptive downloads", style = MaterialTheme.typography.titleSmall)
+                    Text("Adjusts how many files start based on download speed. Active files keep running.",
+                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+                LineSwitch(
+                    checked = settings.adaptiveDownloads,
+                    onCheckedChange = onAdaptiveDownloads,
+                    contentDescription = "Adaptive downloads",
+                )
+            }
             Spacer(Modifier.height(12.dp))
             Hairline()
 

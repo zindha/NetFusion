@@ -84,6 +84,7 @@ class DownloadEngine(
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val queuedIds = ConcurrentHashMap.newKeySet<String>()
     private val linkRate = ConcurrentHashMap<String, Long>()
+    private val networkFailures = AtomicInteger()
     private val requestContexts = ConcurrentHashMap<String, DownloadRequestContext>()
 
     private val stateLock = Any()
@@ -143,14 +144,31 @@ class DownloadEngine(
         if (loopJob?.isActive == true) return
         watchConnectivity()
         loopJob = scope.launch {
+            var adaptive = AdaptiveParallelism()
+            var sampleDue: Long? = null
+            fun admissionLimit(): Int = settings.settings.value.let {
+                if (it.adaptiveDownloads) adaptive.limit(it.parallelDownloads) else it.parallelDownloads
+            }
             // Wake an idle queue on increases. Lower limits only affect new admissions.
             launch {
-                settings.settings.map { it.parallelDownloads }.distinctUntilChanged().collect {
+                settings.settings.map { it.parallelDownloads to it.adaptiveDownloads }.distinctUntilChanged().collect {
                     wake.trySend(Unit)
                 }
             }
             while (isActive) {
                 val halt = systemHaltReason
+                val config = settings.settings.value
+                val active = activeCount()
+                if (!config.adaptiveDownloads || active == 0 || halt != null) {
+                    adaptive = AdaptiveParallelism()
+                    sampleDue = null
+                    networkFailures.set(0)
+                }
+                if (config.adaptiveDownloads && halt == null && sampleDue?.let { System.nanoTime() - it >= 0 } == true) {
+                    adaptive.sample(config.parallelDownloads, active, state.value.bytesPerSecond,
+                        networkFailures.getAndSet(0), queuedIds.isNotEmpty())
+                    sampleDue = null
+                }
                 if (halt != null) {
                     while (true) {
                         val id = queue.tryReceive().getOrNull() ?: break
@@ -159,12 +177,21 @@ class DownloadEngine(
                     }
                     publishState()
                 } else {
-                    while (activeCount() < settings.settings.value.parallelDownloads) {
+                    while (activeCount() < admissionLimit()) {
                         val id = queue.tryReceive().getOrNull() ?: break
-                        if (!dispatchQueued(id)) break
+                        if (!dispatchQueued(id, admissionLimit())) break
                     }
                 }
-                wake.receive()
+                if (config.adaptiveDownloads && config.parallelDownloads > 1 && halt == null && activeCount() > 0 &&
+                    (queuedIds.isNotEmpty() || adaptive.testingExtraSlot)) {
+                    val now = System.nanoTime()
+                    val due = sampleDue ?: (now + 2_000_000_000L).also { sampleDue = it }
+                    withTimeoutOrNull(((due - now) / 1_000_000L).coerceAtLeast(1L)) { wake.receive() }
+                } else {
+                    sampleDue = null
+                    networkFailures.set(0)
+                    wake.receive()
+                }
             }
         }
     }
@@ -179,7 +206,7 @@ class DownloadEngine(
      * duplicate from a pause/resume race) are discarded here before any socket opens.
      * Returns false when the id was re-queued to wait for an earlier run to finish.
      */
-    private suspend fun dispatchQueued(id: String): Boolean {
+    private suspend fun dispatchQueued(id: String, limit: Int): Boolean {
         val halt = systemHaltReason
         if (halt != null) {
             queuedIds.remove(id)
@@ -195,7 +222,7 @@ class DownloadEngine(
             queuedIds.remove(id)
             return true
         }
-        if (activeCount() >= settings.settings.value.parallelDownloads || activeRunFor(id) != null) {
+        if (activeCount() >= minOf(limit, settings.settings.value.parallelDownloads) || activeRunFor(id) != null) {
             // Keep the id queued; finishRun sends a wake when the slot/old run clears.
             queue.trySend(id)
             return false
@@ -1319,6 +1346,11 @@ class DownloadEngine(
             execute(call).use { block(it) }
         } catch (failure: IOException) {
             currentCoroutineContext().ensureActive()
+            if (settings.settings.value.adaptiveDownloads &&
+                (failure is java.net.SocketTimeoutException || failure is java.net.SocketException ||
+                    failure is java.net.UnknownHostException)) {
+                networkFailures.incrementAndGet()
+            }
             throw failure
         } finally {
             cancellation.cancel()

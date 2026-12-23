@@ -571,6 +571,9 @@ class DownloadRegressionTest {
         val context = testContext()
         val settings = SettingsStore(context)
         assertEquals(3, settings.settings.value.parallelDownloads)
+        assertFalse(settings.settings.value.adaptiveDownloads)
+        settings.setAdaptiveDownloads(true)
+        assertTrue(SettingsStore(context).settings.value.adaptiveDownloads)
         for ((input, expected) in listOf(0 to 1, 4 to 4, 12 to 5)) {
             settings.setParallelDownloads(input)
             assertEquals(expected, SettingsStore(context).settings.value.parallelDownloads)
@@ -630,6 +633,28 @@ class DownloadRegressionTest {
                 repo.tasks.first { list -> list.all { it.status == DownloadStatus.COMPLETED } }
             }
             assertEquals(4, repo.tasks.value.size)
+        }
+    }
+
+    @Test fun `adaptive mode ramps up a busy download queue`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, repo, _, settings, server, _ ->
+            settings.setAdaptiveDownloads(true)
+            repeat(2) { index ->
+                server.enqueue(MockResponse().setResponseCode(206)
+                    .setHeader("Content-Range", "bytes 0-16383/16384")
+                    .setBody("X".repeat(16384)).throttleBody(128, 100, TimeUnit.MILLISECONDS))
+                val task = DownloadTask(id = "adaptive-$index", url = server.url("/$index").toString(),
+                    fileName = "$index.bin", totalBytes = 16384, chunkSize = 16384, totalChunks = 1)
+                repo.add(task)
+                engine.enqueue(task.id)
+            }
+            engine.start()
+            withTimeout(3000) {
+                engine.state.first { it.activeTransfers.size == 1 && it.queuedCount == 1 }
+            }
+            withTimeout(9000) { engine.state.first { it.activeTransfers.size == 2 } }
+            repeat(2) { engine.pause("adaptive-$it") }
+            withTimeout(3000) { engine.state.first { it.activeTransfers.isEmpty() } }
         }
     }
 

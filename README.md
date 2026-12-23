@@ -404,6 +404,10 @@ suffix, so it can sit next to a release install.
 - **Parallel transfers** — v1.1.0 has a fixed limit of three. On `main`, higher limits
   can increase memory and connection use. Each active transfer has its own worker pool, while the links' speed
   caps, daily budget, and counters are shared across them.
+  **Settings → Data → Adaptive downloads** is optional on `main`. It starts with one file per
+  busy period, then tries additional slots up to the selected limit using measured throughput.
+  A trial without enough improvement or repeated socket failures reduces new admissions;
+  active files keep running. Short queues may finish before the scheduler has enough data to ramp up.
 - **Boot auto-resume is disabled on Android 15+** — Android forbids `BOOT_COMPLETED`
   receivers from launching `dataSync` foreground services, so the boot receiver is disabled
   on API 35+. On Android 8–14 it resumes interrupted transfers after reboot; restored tasks

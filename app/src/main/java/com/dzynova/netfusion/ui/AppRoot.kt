@@ -198,6 +198,7 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
                     onRoutingApps = vm::setRoutingApps,
                     onAdaptiveRouting = vm::setAdaptiveRouting,
                     onParallelDownloads = vm::setParallelDownloads,
+                    onAdaptiveDownloads = vm::setAdaptiveDownloads,
                     onNotifications = vm::setNotifications,
                     onRouting = { enabled ->
                         if (enabled) {
