@@ -984,7 +984,10 @@ private fun taskStatusLine(
         if (task.totalBytes > 0L) append(" / ${formatBytes(task.totalBytes)}")
         append(" · PAUSED")
     }
-    DownloadStatus.COMPLETED -> "SAVED · ${formatBytes(max(task.totalBytes, task.downloadedBytes))}"
+    DownloadStatus.COMPLETED -> {
+        val label = if (task.expectedSha256 != null) "SHA-256 VERIFIED" else "SAVED"
+        "$label · ${formatBytes(max(task.totalBytes, task.downloadedBytes))}"
+    }
     DownloadStatus.FAILED -> task.error?.uppercase() ?: "FAILED"
     DownloadStatus.CANCELED -> "CANCELED · ${formatBytes(task.downloadedBytes)} RECEIVED"
 }

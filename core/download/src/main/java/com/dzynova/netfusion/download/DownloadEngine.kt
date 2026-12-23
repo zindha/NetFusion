@@ -346,7 +346,12 @@ class DownloadEngine(
             withinBudget(link, settingsNow)
 
     /** Probes [url], creates the task and puts it in the queue. Call from a background coroutine. */
-    suspend fun submit(url: String, requestContext: DownloadRequestContext? = null): DownloadTask {
+    suspend fun submit(
+        url: String,
+        requestContext: DownloadRequestContext? = null,
+        expectedSha256: String? = null,
+    ): DownloadTask {
+        require(validOptionalSha256(expectedSha256.orEmpty())) { "Enter 64 hexadecimal characters for SHA-256." }
         // The user asking for a new transfer is a foreground action, so it lifts a halt
         // left by an earlier refusal; if Android still refuses the start, the pause
         // comes straight back with SERVICE_REFUSED.
@@ -375,6 +380,7 @@ class DownloadEngine(
         val task = DownloadTask(
             id = UUID.randomUUID().toString(),
             url = probe.finalUrl,
+            expectedSha256 = expectedSha256?.trim()?.takeIf { it.isNotEmpty() }?.lowercase(),
             fileName = probe.fileName,
             totalBytes = probe.totalBytes,
             chunkSize = chunkSize,
@@ -598,7 +604,7 @@ class DownloadEngine(
             handleCancellation(task.id)
             throw ce
         } catch (t: Throwable) {
-            if (t is RemoteChangedException) {
+            if (t is RemoteChangedException || t is ChecksumMismatch) {
                 journal = null
             } else {
                 journal?.let { journalStore.save(task.id, it) }
@@ -1174,7 +1180,7 @@ class DownloadEngine(
                 size = output.length()
             }
             if (expectedBytes > 0L && size != expectedBytes) throw IOException("The file ended early.")
-            val localPath = output.publish()
+            val localPath = output.verifyAndPublish(task.expectedSha256)
             published = true
             requestContexts.remove(task.id)
             journalStore.delete(task.id)
@@ -1208,7 +1214,7 @@ class DownloadEngine(
         output: DownloadStore.OutputTarget,
         chunkCount: Int,
     ) {
-        val localPath = output.publish()
+        val localPath = output.verifyAndPublish(task.expectedSha256)
         requestContexts.remove(task.id)
         journalStore.delete(task.id)
         repo.update(task.id) {
@@ -1258,7 +1264,8 @@ class DownloadEngine(
         speedLimiter.linkGate(linkId, cap)
 
     private suspend fun markFailed(id: String, throwable: Throwable) {
-        if (throwable is RemoteChangedException) {
+        val discard = throwable is RemoteChangedException || throwable is ChecksumMismatch
+        if (discard) {
             store.deleteTaskFiles(id, null)
         }
         val message = when (throwable) {
@@ -1270,7 +1277,7 @@ class DownloadEngine(
         withContext(NonCancellable) {
             transition(id, DownloadLifecycle.Action.FAIL, error = message)
             repo.update(id) {
-                if (throwable is RemoteChangedException) {
+                if (discard) {
                     it.copy(totalBytes = 0L, chunkSize = 0L, downloadedBytes = 0L, finishedChunks = 0,
                         etag = null, lastModified = null, localPath = null, autoResume = false)
                 } else {

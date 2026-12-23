@@ -86,7 +86,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         (s as? SubmissionState.Error)?.message
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    fun add(url: String, requestContext: DownloadRequestContext? = null) {
+    fun add(url: String, requestContext: DownloadRequestContext? = null, expectedSha256: String? = null) {
         // Pre-flight validation feeds the machine as data, so every way a submit can
         // fail is owned by the transition table, not scattered across branches.
         val message = SubmissionMachine.validate(url)
@@ -95,7 +95,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
         viewModelScope.launch {
             try {
-                container.engine.submit(url.trim(), requestContext)
+                container.engine.submit(url.trim(), requestContext, expectedSha256)
                 step(SubmissionAction.Succeeded)
             } catch (t: Throwable) {
                 step(SubmissionAction.Failed(t.message ?: "Could not start this download."))

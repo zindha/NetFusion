@@ -14,6 +14,7 @@ import com.dzynova.netfusion.model.FileCategory
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -67,10 +68,9 @@ class DownloadStore(
             runCatching { resolver.delete(uri, null) }
         }
 
-        // Other tasks may have the same display name. Delete only this task's URI above.
-        partFile(id).delete()
-
+        // Preserve the private part until we know whether this task can resume it.
         treeUriProvider()?.takeIf { it.isNotBlank() }?.let { treeUri ->
+            partFile(id).delete()
             return TreeDocumentOutput.create(
                 resolver = resolver,
                 treeUri = Uri.parse(treeUri),
@@ -81,6 +81,7 @@ class DownloadStore(
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            partFile(id).delete()
             return MediaStoreOutput.create(resolver, fileName, contentType, totalBytes)
         }
         val part = partFile(id)
@@ -132,6 +133,7 @@ class DownloadStore(
         fun length(): Long
         fun positionedChannel(totalBytes: Long): FileChannel
         fun outputStream(): OutputStream
+        fun openForVerification(): InputStream
 
         /** Makes the file visible in Downloads; returns the value for [com.dzynova.netfusion.model.DownloadTask.localPath]. */
         fun publish(): String
@@ -158,6 +160,7 @@ class DownloadStore(
             RandomAccessFile(part, "rw").apply { setLength(totalBytes) }.channel
 
         override fun outputStream(): OutputStream = FileOutputStream(part)
+        override fun openForVerification(): InputStream = part.inputStream()
 
         override fun publish(): String {
             val category = FileCategory.categorize(fileName, contentType)
@@ -208,6 +211,8 @@ class DownloadStore(
         private var openPfd: ParcelFileDescriptor? = null
 
         override fun length(): Long = documentSize(resolver, uri) ?: 0L
+        override fun openForVerification(): InputStream = resolver.openInputStream(uri)
+            ?: throw IOException("Could not read the file for SHA-256 verification.")
 
         override fun positionedChannel(totalBytes: Long): FileChannel {
             val pfd = resolver.openFileDescriptor(uri, "rw")
@@ -282,6 +287,8 @@ class DownloadStore(
         private var openPfd: ParcelFileDescriptor? = null
 
         override fun length(): Long = querySize(resolver, uri) ?: 0L
+        override fun openForVerification(): InputStream = resolver.openInputStream(uri)
+            ?: throw IOException("Could not read the file for SHA-256 verification.")
 
         override fun positionedChannel(totalBytes: Long): FileChannel {
             // Size was already validated when the target was opened; re-querying here races

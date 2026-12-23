@@ -73,6 +73,13 @@ Release signing certificate SHA-256:
 2. In **Links**, enable the networks you want to use. Mobile data requires your consent.
 3. Follow the transfer in **Downloads**. To change where new files go, open **Settings → Data → Downloads folder**.
 
+**Optional SHA-256 verification** (on `main`, after v1.1.0): In **Add a direct link**, paste
+the publisher’s trusted 64-character SHA-256 checksum. NetFusion saves it across restarts
+and reads the finished file in order, including any resumed chunks. A match shows
+**SHA-256 VERIFIED**. A mismatch fails the task, discards the output and requires a manual
+retry. If you entered the wrong checksum, add the link again with the correct one.
+Leave the field blank to skip the extra read. Built-in browser downloads skip this check.
+
 <details>
 <summary>How NetFusion splits, schedules and saves files</summary>
 

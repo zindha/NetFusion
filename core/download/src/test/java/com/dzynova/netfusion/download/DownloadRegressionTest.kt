@@ -379,6 +379,72 @@ class DownloadRegressionTest {
         }
     }
 
+    private val dataSha = "c97c29c7a71b392b437ee03fd17f09bb10b75e879466fc0eb757b2c4a78ac938"
+
+    @Test fun `malformed checksums fail before probing`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, _, _, _, server, _ ->
+            for (invalid in listOf(dataSha.drop(1), dataSha + "0", "z".repeat(64))) {
+                val failure = runCatching { engine.submit(server.url("/file").toString(), expectedSha256 = invalid) }
+                assertTrue(failure.exceptionOrNull() is IllegalArgumentException)
+            }
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test fun `submitted checksum survives reload and verifies a stream`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, repo, _, _, server, root ->
+            repeat(2) { server.enqueue(MockResponse().setBody("DATA")) }
+            val task = engine.submit(server.url("/file").toString(), expectedSha256 = " ${dataSha.uppercase()} ")
+            val restored = DownloadRepository(testContext(root))
+            restored.load()
+            assertEquals(dataSha, restored.find(task.id)?.expectedSha256)
+            assertFalse(task.supportsRanges)
+            invokeSuspend(engine, "runTask", task)
+            assertEquals(DownloadStatus.COMPLETED, repo.find(task.id)?.status)
+        }
+    }
+
+    @Test fun `checksum mismatch removes output and disables automatic retry for both transfer paths`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, repo, _, _, server, root ->
+            for (ranges in listOf(false, true)) {
+                val response = MockResponse().setBody("BAD!")
+                if (ranges) response.setResponseCode(206).setHeader("Content-Range", "bytes 0-3/4")
+                server.enqueue(response)
+                val task = DownloadTask(id = "bad-$ranges", url = server.url("/file").toString(), fileName = "bad.bin",
+                    totalBytes = 4, chunkSize = 4, totalChunks = 1, supportsRanges = ranges, expectedSha256 = dataSha)
+                repo.add(task)
+                invokeSuspend(engine, "runTask", task)
+                val failed = requireNotNull(repo.find(task.id))
+                assertEquals(DownloadStatus.FAILED, failed.status)
+                assertTrue(failed.error.orEmpty().contains("SHA-256"))
+                assertFalse(failed.autoResume)
+                assertNull(failed.localPath)
+                assertEquals(0L, failed.downloadedBytes)
+                assertEquals(dataSha, failed.expectedSha256)
+                assertFalse(File(root, "downloads").walk().any { it.isFile && (it.name.startsWith(task.id) || it.name == "bad.bin") })
+            }
+        }
+    }
+
+    @Test fun `resumed verification includes previously completed chunks in file order`() = runBlocking {
+        withEngine(Transport.WIFI) { engine, repo, _, _, server, root ->
+            val first = "A".repeat(256 * 1024)
+            val expected = "680317e0b37c59928f937b690e5db39512e214d42ea6ddd7315af7c395dcba1a"
+            val task = DownloadTask(id = "resumed", url = server.url("/file").toString(), fileName = "data.bin",
+                totalBytes = 262146, chunkSize = 262144, totalChunks = 2, expectedSha256 = expected)
+            repo.add(task)
+            val dir = File(root, "downloads").apply { mkdirs() }
+            File(dir, "resumed.part").writeText("-".repeat(first.length) + "TA")
+            JournalStore(dir).save(task.id, DownloadJournal(url = task.url, totalBytes = task.totalBytes, chunkSize = task.chunkSize,
+                completed = mutableListOf(1)))
+            server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 0-262143/262146").setBody(first))
+            invokeSuspend(engine, "runTask", task)
+            assertEquals(repo.find(task.id)?.error, DownloadStatus.COMPLETED, repo.find(task.id)?.status)
+            assertEquals(first + "TA", File(requireNotNull(repo.find(task.id)?.localPath)).readText())
+            assertEquals(1, server.requestCount)
+        }
+    }
+
     @Test fun `exact budget permits a complete single stream`() = runBlocking {
         withEngine(Transport.CELLULAR) { engine, repo, ledger, settings, server, _ ->
             settings.setCellularAssist(true)
@@ -503,7 +569,8 @@ class DownloadRegressionTest {
 
     @Test fun `cancelling a blocked single stream closes the socket and removes output`() = runBlocking {
         withEngine(Transport.WIFI) { engine, repo, ledger, _, server, root ->
-            server.enqueue(MockResponse().setBody("X".repeat(65536)).throttleBody(1024, 5, TimeUnit.SECONDS))
+            // Keep the read blocked beyond the 1.5 s assertion, with time left for server teardown.
+            server.enqueue(MockResponse().setBody("X".repeat(65536)).throttleBody(1024, 2, TimeUnit.SECONDS))
             val task = DownloadTask(id = "cancel-stream", url = server.url("/file").toString(),
                 fileName = "cancel.bin", totalBytes = 65536, supportsRanges = false)
             repo.add(task)

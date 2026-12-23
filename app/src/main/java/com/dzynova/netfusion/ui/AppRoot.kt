@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
+import com.dzynova.netfusion.download.validOptionalSha256
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -247,9 +248,9 @@ fun AppRoot(vm: AppViewModel, sharedLink: StateFlow<String?>) {
                 prefill = ""
                 vm.clearSubmitError()
             },
-            onSubmit = { url ->
+            onSubmit = { url, checksum ->
                 ensureNotificationPermission()
-                vm.add(url)
+                vm.add(url, expectedSha256 = checksum)
             },
         )
     }
@@ -402,13 +403,15 @@ private fun AddDownloadSheet(
     submitting: Boolean,
     error: String?,
     onDismiss: () -> Unit,
-    onSubmit: (String) -> Unit,
+    onSubmit: (String, String) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboard = LocalClipboardManager.current
     var url by rememberSaveable(initialUrl) { mutableStateOf(initialUrl) }
     var submitted by rememberSaveable { mutableStateOf(false) }
-    val canSubmit = url.isNotBlank() && !submitting
+    var checksum by rememberSaveable(initialUrl) { mutableStateOf("") }
+    val validChecksum = validOptionalSha256(checksum)
+    val canSubmit = url.isNotBlank() && validChecksum && !submitting
     val colors = MaterialTheme.colorScheme
 
     LaunchedEffect(submitting, error, submitted) {
@@ -500,7 +503,7 @@ private fun AddDownloadSheet(
                     onGo = {
                         if (canSubmit) {
                             submitted = true
-                            onSubmit(url)
+                            onSubmit(url, checksum)
                         }
                     },
                 ),
@@ -515,6 +518,23 @@ private fun AddDownloadSheet(
                         )
                     }
                 },
+            )
+
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = checksum,
+                onValueChange = { checksum = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("SHA-256 (optional)") },
+                supportingText = {
+                    Text(if (validChecksum) "Paste the checksum from a trusted source."
+                        else "Enter 64 hexadecimal characters (0–9, A–F).")
+                },
+                isError = !validChecksum,
+                enabled = !submitting,
+                singleLine = true,
+                shape = MaterialTheme.shapes.medium,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = InstrumentMono),
             )
 
             val host = remember(url) {
@@ -606,7 +626,7 @@ private fun AddDownloadSheet(
                     label = if (submitting) "Checking the file" else "Start download",
                     onClick = {
                         submitted = true
-                        onSubmit(url)
+                        onSubmit(url, checksum)
                     },
                     modifier = Modifier.weight(1f),
                     enabled = canSubmit,
