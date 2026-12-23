@@ -69,7 +69,10 @@ internal fun RoutingAppPicker(saved: RoutingApps, running: Boolean, onSave: (Rou
             // Resolve saved apps even before the user expands the list.
             @Suppress("DEPRECATION")
             val extra = if (loadExtra || saved.packages.any { it !in launcherIds }) {
-                pm.getInstalledApplications(0).asSequence()
+                // Android 11+ visibility filtering is intentional; never request QUERY_ALL_PACKAGES.
+                @android.annotation.SuppressLint("QueryPermissionsNeeded")
+                val visible = pm.getInstalledApplications(0)
+                visible.asSequence()
                     .filter { it.enabled && it.packageName != context.packageName && it.packageName !in launcherIds }
                     .filter { loadExtra || it.packageName in saved.packages }
                     .map { AppEntry(it.loadLabel(pm).toString(), it.packageName) }.toList()

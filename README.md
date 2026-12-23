@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="112" height="112" alt="NetFusion logo">
+  <img src="docs/netfusion.png" width="112" height="112" alt="NetFusion logo">
 </p>
 
 <h1 align="center">NetFusion</h1>

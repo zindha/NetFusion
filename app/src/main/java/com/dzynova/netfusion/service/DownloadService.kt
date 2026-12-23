@@ -361,8 +361,5 @@ class DownloadService : Service() {
             )
         }
 
-        fun stop(context: Context) {
-            context.stopService(Intent(context, DownloadService::class.java))
-        }
     }
 }

@@ -2,7 +2,7 @@ package com.dzynova.netfusion.ui
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -487,7 +487,7 @@ fun SettingsScreen(
 
 /** Opens an external URL in whatever handles it; a device with no handler stays put. */
 private fun openUrl(context: Context, url: String) {
-    val view = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+    val view = Intent(Intent.ACTION_VIEW, url.toUri())
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     runCatching { context.startActivity(view) }
 }
