@@ -34,6 +34,8 @@ interface OutboundLink {
     fun upstreamDns(): InetAddress
     /** Time spent in Socket.connect, or null for a timeout. */
     fun reportConnect(durationMs: Long?)
+    /** Passive relay bytes and outcome for this link; implementations may ignore it. */
+    fun reportTraffic(bytes: Long, durationMs: Long, failed: Boolean) = Unit
 }
 
 /** Destination of a packet sink (the TUN writer or a test queue). */

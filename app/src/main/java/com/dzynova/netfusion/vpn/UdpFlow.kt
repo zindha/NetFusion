@@ -30,6 +30,8 @@ class UdpFlow(
     @Volatile private var writerThread: Thread? = null
     private val closed = AtomicBoolean(false)
     private val notified = AtomicBoolean(false)
+    private val upload = RelaySampler()
+    private val download = RelaySampler()
 
     @Volatile private var lastActive = System.nanoTime()
 
@@ -41,7 +43,7 @@ class UdpFlow(
             startThreads()
             true
         } catch (_: IOException) {
-            finish()
+            finish(failed = true)
             false
         } catch (_: SecurityException) {
             finish()
@@ -72,8 +74,9 @@ class UdpFlow(
                     try {
                         socket.send(DatagramPacket(payload, payload.size))
                         lastActive = System.nanoTime()
+                        upload.delivered(link, payload.size)
                     } catch (_: IOException) {
-                        finish()
+                        finish(failed = true)
                         return@Thread
                     }
                 }
@@ -114,6 +117,7 @@ class UdpFlow(
                         identification = identification(),
                     )
                     sink.send(response)
+                    download.delivered(link, length)
                 } catch (_: SocketTimeoutException) {
                     // Outgoing datagrams can extend the idle deadline during receive().
                     val remaining = idleNanos - (System.nanoTime() - lastActive)
@@ -130,7 +134,7 @@ class UdpFlow(
                         return@Thread
                     }
                 } catch (_: IOException) {
-                    if (!closed.get()) finish()
+                    finish(failed = true)
                     return@Thread
                 }
             }
@@ -139,8 +143,9 @@ class UdpFlow(
         receiver.start()
     }
 
-    private fun finish() {
+    private fun finish(failed: Boolean = false) {
         if (!closed.compareAndSet(false, true)) return
+        if (failed) link.reportTraffic(0, 0, true)
         runCatching { socket.close() }
         writerThread?.interrupt()
         queue.clear()

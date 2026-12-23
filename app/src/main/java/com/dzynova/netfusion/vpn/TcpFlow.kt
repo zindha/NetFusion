@@ -194,6 +194,9 @@ class TcpFlow(
             } catch (failure: IOException) {
                 runCatching { active.close() }
                 if (closed.get()) return null
+                if (!established && failure !is SocketTimeoutException && gate.usable(candidate)) {
+                    candidate.reportTraffic(0, 0, true)
+                }
                 if (established || attempt != 0 || System.nanoTime() - start >= TimeUnit.SECONDS.toNanos(15)) {
                     throw failure
                 }
@@ -211,6 +214,7 @@ class TcpFlow(
             startWriter(output)
 
             val buffer = ByteArray(mss)
+            val download = RelaySampler()
             while (!closed.get()) {
                 val read = input.read(buffer)
                 if (read < 0) break
@@ -227,6 +231,7 @@ class TcpFlow(
                         finish(sendRst = true)
                         return
                     }
+                    download.delivered(link, chunk.size)
                     offset += size
                 }
             }
@@ -242,7 +247,9 @@ class TcpFlow(
                 }
             }
         } catch (_: IOException) {
-            if (!closed.get()) finish(sendRst = true)
+            if (!closed.get()) {
+                finish(sendRst = true, failed = established)
+            }
         } catch (_: SecurityException) {
             finish(sendRst = true)
         } catch (_: InterruptedException) {
@@ -254,6 +261,7 @@ class TcpFlow(
     }
 
     private fun startWriter(output: OutputStream) {
+        val upload = RelaySampler()
         val thread = Thread({
             try {
                 while (!closed.get()) {
@@ -268,8 +276,9 @@ class TcpFlow(
                             try {
                                 output.write(item.bytes)
                                 output.flush()
+                                upload.delivered(link, item.bytes.size)
                             } catch (_: IOException) {
-                                finish(sendRst = true)
+                                finish(sendRst = true, failed = true)
                                 return@Thread
                             }
                             lock.withLock {
@@ -483,8 +492,9 @@ class TcpFlow(
         if (progressed) condition.signalAll()
     }
 
-    private fun finish(sendRst: Boolean) {
+    private fun finish(sendRst: Boolean, failed: Boolean = false) {
         if (!closed.compareAndSet(false, true)) return
+        if (failed) link.reportTraffic(0, 0, true)
         lock.withLock {
             if (sendRst) {
                 runCatching {

@@ -394,6 +394,10 @@ class FusionVpnService : VpnService() {
             selector.record(available.network.networkHandle, durationMs)
         }
 
+        override fun reportTraffic(bytes: Long, durationMs: Long, failed: Boolean) {
+            selector.recordTraffic(available.network.networkHandle, bytes, durationMs, failed)
+        }
+
         override fun bind(socket: Socket) {
             available.network.bindSocket(socket)
         }

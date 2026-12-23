@@ -193,9 +193,10 @@ fallback is `1.1.1.1` or, on IPv6-only links, `2606:4700:4700::1111`.
   Per-link and global speed caps, the daily cellular budget, and today's counters apply to
   relayed traffic; the token buckets are shared with downloads.
 - **Adaptive link selection** — on by default in Settings → Routing. New TCP and UDP flows
-  favor eligible networks with shorter TCP connect times. The selector smooths observations
-  from actual connections, penalizes connect timeouts, and expires a network's estimate
-  after 60 seconds without feedback. It sends no probes and stores no timing history on
+  favor eligible networks with shorter TCP connect times, higher observed relay rates and
+  fewer recent socket failures. Successful transfers reduce failure penalties. Each signal
+  expires independently after 60 seconds. App demand, server speed and configured caps can
+  affect these estimates. The selector sends no probes and stores no history on
   disk. Selection weights are limited to a 4:1 ratio so slower links still get chances to
   recover. This affects connection counts, not byte shares, and may increase mobile usage
   in ALWAYS mode. With no fresh measurements or with the switch off, selection rotates evenly.

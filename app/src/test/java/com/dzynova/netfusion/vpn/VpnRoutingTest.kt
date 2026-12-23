@@ -196,6 +196,75 @@ class VpnRoutingTest {
     }
 
     @Test
+    fun `passive delivered byte rates favor faster links within a bounded share`() {
+        val selector = AdaptiveSelector { 0L }
+        val links = listOf(1L, 2L)
+        selector.choose(links, true)
+        repeat(4) {
+            selector.recordTraffic(1L, 1_000_000, 100, failed = false)
+            selector.recordTraffic(2L, 100_000, 100, failed = false)
+        }
+        val faster = List(100) { selector.choose(links, true) }.count { it == 1L }
+        assertTrue("fast link should receive more flows", faster > 60)
+        assertTrue("slow link must keep a share", faster < 90)
+    }
+
+    @Test
+    fun `repeated relay failures lower a link share and successful traffic restores it`() {
+        val selector = AdaptiveSelector { 0L }
+        val links = listOf(1L, 2L)
+        selector.choose(links, true)
+        repeat(4) { selector.recordTraffic(1L, 0, 100, failed = true) }
+        repeat(4) { selector.recordTraffic(2L, 500_000, 100, failed = false) }
+        fun unreliableShare() = List(100) { selector.choose(links, true) }.count { it == 1L }
+        assertTrue(unreliableShare() < 35)
+        repeat(12) { selector.recordTraffic(1L, 500_000, 100, failed = false) }
+        assertTrue(unreliableShare() > 40)
+    }
+
+    @Test fun `combined penalties preserve the four to one ceiling and expire despite new connects`() {
+        var now = 0L
+        val selector = AdaptiveSelector { now }
+        val links = listOf(1L, 2L)
+        repeat(2) { selector.choose(links, true) }
+        selector.record(1, 10)
+        selector.record(2, 500)
+        selector.recordTraffic(1, 1000000, 500, false)
+        selector.recordTraffic(2, 10000, 500, false)
+        repeat(4) { selector.recordTraffic(2, 0, 0, true) }
+        fun slowShare() = List(100) { selector.choose(links, true) }.count { it == 2L }
+        assertEquals(20, slowShare())
+        now = 59000
+        repeat(50) { links.forEach { selector.record(it, 100) } }
+        now = 60000
+        assertEquals(50, slowShare())
+    }
+
+    @Test fun `relay batches payloads and discards idle gaps from rate samples`() {
+        val samples = mutableListOf<Pair<Long, Long>>()
+        val link = object : OutboundLink by LoopbackLink() {
+            override fun reportTraffic(bytes: Long, durationMs: Long, failed: Boolean) {
+                samples.add(bytes to durationMs)
+            }
+        }
+        val sampler = RelaySampler()
+        sampler.delivered(link, 4, 0)
+        sampler.delivered(link, 100, 50_000_000)
+        sampler.delivered(link, 200, 100_000_000)
+        sampler.delivered(link, 10, 3_000_000_000)
+        assertEquals(listOf(4L to 0L, 300L to 100L, 10L to 0L), samples)
+    }
+
+    @Test fun `brief payloads recover reliability without inventing a rate`() {
+        val selector = AdaptiveSelector { 0L }
+        val links = listOf(1L, 2L)
+        repeat(2) { selector.choose(links, true) }
+        selector.recordTraffic(1, 0, 0, true)
+        selector.recordTraffic(1, 4, 0, false)
+        assertEquals(50, List(100) { selector.choose(links, true) }.count { it == 1L })
+    }
+
+    @Test
     fun `boost mode keeps other apps on fixed links when available`() {
         val links = listOf(
             RoutingCandidate(LinkIds.CELLULAR, true),
@@ -295,6 +364,10 @@ class VpnRoutingTest {
     private class BrokenLink : OutboundLink by LoopbackLink() {
         override val id = LinkIds.ETHERNET
         var attempts = 0
+        var failures = 0
+        override fun reportTraffic(bytes: Long, durationMs: Long, failed: Boolean) {
+            if (failed) failures++
+        }
         override fun bind(socket: Socket) {
             attempts++
             throw java.net.SocketException("network lost")
@@ -324,6 +397,7 @@ class VpnRoutingTest {
                 val reply = requireNotNull(IpPacket.parseTcp(requireNotNull(sink.poll())))
                 assertTrue(reply.hasSyn && reply.hasAck)
                 assertEquals(1, bad.attempts)
+                assertEquals(1, bad.failures)
                 assertNotNull(good.connectMs)
                 relay.dropUnusableLinks { it === good }
                 relay.handlePacket(syn, syn.size)
@@ -408,6 +482,7 @@ class VpnRoutingTest {
                 server.receive(received)
                 assertEquals(42, received.data[0].toInt())
                 assertEquals(1, bad.attempts)
+                assertEquals(1, bad.failures)
                 server.soTimeout = 150
                 assertTrue(runCatching { server.receive(received) }.exceptionOrNull() is java.net.SocketTimeoutException)
             } finally { relay.closeAll() }
@@ -531,6 +606,7 @@ class VpnRoutingTest {
             assertEquals(loopback, header.source)
             val datagram = requireNotNull(IpPacket.parseUdp(requireNotNull(reply)))
             assertEquals("ping", String(datagram.payload))
+            link.assertTraffic()
             gate.assertRoundTrip()
             assertEquals(destinationPort, datagram.sourcePort)
             assertEquals(42000, datagram.destinationPort)
@@ -633,6 +709,7 @@ class VpnRoutingTest {
             }
         }
         assertEquals("PONG", response.toString())
+        link.assertTraffic()
         assertTrue((link.connectMs ?: -1L) >= 0L)
         gate.assertRoundTrip()
         assertTrue("Expected FIN from the relay", receivedFin)
@@ -741,6 +818,13 @@ class VpnRoutingTest {
     }
 
     private class LoopbackLink : OutboundLink {
+        private val traffic = LinkedBlockingQueue<Long>()
+        override fun reportTraffic(bytes: Long, durationMs: Long, failed: Boolean) {
+            traffic.offer(if (failed) -1L else bytes)
+        }
+        fun assertTraffic() {
+            repeat(2) { assertEquals(4L, traffic.poll(2, TimeUnit.SECONDS)) }
+        }
         @Volatile var connectMs: Long? = null
         override fun reportConnect(durationMs: Long?) { connectMs = durationMs }
         override val id: String = LinkIds.WIFI
