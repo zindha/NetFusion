@@ -16,6 +16,13 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    sourceSets {
+        // JVM microbenchmarks: compiled with the unit tests so `gradlew test` runs them.
+        getByName("test") {
+            java.srcDir("src/benchmark/kotlin")
+        }
+    }
 }
 
 kotlin {

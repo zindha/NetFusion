@@ -436,6 +436,35 @@ suffix, so it can sit next to a release install.
   directions. Transport overhead, buffering and retransmissions can make carrier totals differ.
 - **Android 8–9 storage** uses the app-specific directory because the shared Downloads folder
   is not writable there without legacy storage permissions.
+- **Next on the roadmap** — performance benchmarks are now part of the test task (see
+  [Performance benchmarks](#performance-benchmarks)). The next planned step is v1.2.0
+  release preparation on `main`. Device and emulator verification of the current `main`
+  build remains pending.
+
+## Performance benchmarks
+Pure-JVM microbenchmarks live in each module's `src/benchmark/kotlin` source set and run with the
+normal test task, so `./gradlew test` reports both correctness and hot-path throughput. They are
+**not** Android device measurements: run on the desktop JVM, the numbers below are only a relative
+baseline for catching regressions. Each benchmark prints its ops/s and asserts a generous floor.
+
+| Hot path | Measured (JVM, desktop) |
+| --- | --- |
+| `IpPacket.parseIpv4` (1500 B) | ~9.0 M ops/s |
+| `IpPacket.checksum` (1480 B) | ~1.2 M ops/s |
+| `IpPacket.buildUdp` / `buildTcp` (1460 B) | ~0.9 M / ~0.8 M ops/s |
+| `IpPacket.parseUdp` (1460 B) | ~1.2 M ops/s |
+| `IpPacket.fragmentUdp` (8020 B) | ~0.24 M ops/s |
+| `FragmentCollector` reassembly (120 pending + 1 complete) | ~12 K ops/s |
+| `FragmentCollector.expire` (128 entries) | ~2.8 M ops/s |
+| `ChunkPlanner.chunkSizeFor` / `plan` (512 MB) | ~5.0 M / ~1.3 M ops/s |
+| `RateGate.acquireBlocking` (unlimited) | ~19.6 M ops/s |
+| `RateGate.acquireBlocking` (1460 B @ 10 MB/s, sustained) | ~9.7 K ops/s (paced to rate) |
+| `TrafficLedger.sample` / `ratesSince` / `tryCharge` | ~2.4 M / ~2.0 M / ~7.7 M ops/s |
+| `flushIfDirty` (clean / dirty) | ~10.9 M / ~7.9 M ops/s |
+
+Re-run a suite with, for example,
+`./gradlew :app:testDebugUnitTest --tests '*Benchmark*'` (or `:core:download:` / `:core:net:`).
+Numbers reflect a single cold JVM run and vary with hardware.
 
 ## Credits
 

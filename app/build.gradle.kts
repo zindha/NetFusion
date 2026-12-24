@@ -85,6 +85,13 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    sourceSets {
+        // JVM microbenchmarks: compiled with the unit tests so `gradlew test` runs them.
+        getByName("test") {
+            java.srcDir("src/benchmark/kotlin")
+        }
+    }
 }
 
 kotlin {
