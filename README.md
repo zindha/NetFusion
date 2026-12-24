@@ -29,27 +29,27 @@
 <h2 align="center">Download</h2>
 
 <p align="center">
-  <a href="https://github.com/zindha/NetFusion/releases/download/v1.1.0/NetFusion-v1.1.0.apk"><img src="https://img.shields.io/badge/Download_APK-v1.1.0-2EA44F?style=for-the-badge&amp;logo=android&amp;logoColor=white" alt="Download NetFusion v1.1.0 APK"></a>
+  <a href="https://github.com/zindha/NetFusion/releases/download/v1.2.0/NetFusion-v1.2.0.apk"><img src="https://img.shields.io/badge/Download_APK-v1.2.0-2EA44F?style=for-the-badge&amp;logo=android&amp;logoColor=white" alt="Download NetFusion v1.2.0 APK"></a>
 </p>
 
 <p align="center">
-  <strong>Android 8.0+</strong> · 3.73 MB · Signed APK
+  <strong>Android 8.0+</strong> · 3.60 MB · Signed APK
 </p>
 
 <p align="center">
-  <a href="docs/releases/v1.1.0.md">What's New</a> ·
+  <a href="docs/releases/v1.2.0.md">What's New</a> ·
   <a href="https://github.com/zindha/NetFusion/releases">All Releases</a>
 </p>
 
 <details>
 <summary>🔐 Verify download integrity</summary>
 
-Version code **5** · Minimum API **26** · File size **3,725,007 bytes**
+Version code **6** · Minimum API **26** · File size **3,601,879 bytes**
 
 SHA-256 checksum of the published APK:
 
 ```
-e2c08118d9ad6423d5bcd92f4bb8a5a6dd3d061fd9848f5427a556aee182193f  NetFusion-v1.1.0.apk
+fa1041aeedbce7ed35825a1426cc0b7dc3279c7bbbeaeee4f843f98a40172346  NetFusion-v1.2.0.apk
 ```
 
 Release signing certificate SHA-256:
@@ -62,7 +62,7 @@ Release signing certificate SHA-256:
 | | What you can do |
 | :--- | :--- |
 | **Multi-link downloads** | Use Wi-Fi and mobile data together when the file host supports range requests. |
-| **Transfer queue** | Download three files at once by default. On `main`, choose from one to five. |
+| **Transfer queue** | Download one to five files at once, with an adaptive option that ramps slots by measured throughput. |
 | **Data controls** | Set a daily mobile budget and speed limits for individual links or all transfers. |
 | **Live statistics** | See upload and download rates, daily usage and each link's share of a transfer. |
 | **Fusion Routing · Beta** | Choose which apps use the local VPN. Each IPv4 or IPv6 connection stays on one link. |
@@ -73,14 +73,14 @@ Release signing certificate SHA-256:
 2. In **Links**, enable the networks you want to use. Mobile data requires your consent.
 3. Follow the transfer in **Downloads**. To change where new files go, open **Settings → Data → Downloads folder**.
 
-**Optional SHA-256 verification** (on `main`, after v1.1.0): In **Add a direct link**, paste
+**Optional SHA-256 verification**: In **Add a direct link**, paste
 the publisher’s trusted 64-character SHA-256 checksum. NetFusion saves it across restarts
 and reads the finished file in order, including any resumed chunks. A match shows
 **SHA-256 VERIFIED**. A mismatch fails the task, discards the output and requires a manual
 retry. If you entered the wrong checksum, add the link again with the correct one.
 Leave the field blank to skip the extra read. Built-in browser downloads skip this check.
 
-**Scheduled downloads** (on `main`, after v1.1.0): In **Add a direct link**, choose
+**Scheduled downloads**: In **Add a direct link**, choose
 **Schedule for later** and pick a date and time. The task waits as SCHEDULED, makes no
 network request until due, and survives a restart. From **Downloads**, use **Start now**
 to begin immediately, **Reschedule** to move it, or **Cancel schedule** to keep the link
@@ -96,7 +96,7 @@ next app launch.
   faster link naturally takes more work (up to 6 workers per transfer, at most 4 per link).
 - Progress, per-link share, live speed, and ETA are shown for each running transfer, with
   aggregate throughput and per-link share across all active transfers.
-- On `main` (after v1.1.0), **Settings → Data → Simultaneous downloads** saves a limit
+- **Settings → Data → Simultaneous downloads** saves a limit
   of 1–5 files (default 3). Raising it starts queued files immediately. Lowering it lets
   active downloads finish and waits for a free slot under the new limit. Per-link and
   global speed caps, the daily cellular budget, and daily counters are shared across every
@@ -109,7 +109,7 @@ next app launch.
 - In Settings → Data → Downloads folder, Android's system folder picker (Storage Access
   Framework) can select another destination on Android 8+. New downloads then save directly
   in that folder using the app's persisted read/write grant; existing files stay where they
-  are, and you can switch back to the default at any time. On `main` (after v1.1.0),
+  are, and you can switch back to the default at any time. Before saving a folder,
   NetFusion writes two bytes out of order to a temporary file, reopens it to verify the
   contents, then deletes it and requests persistent access. If any step fails, the previous
   destination stays selected. Previously saved folders are checked only when reselected.
@@ -193,7 +193,7 @@ pinned link's DNS server over either family. If Android lists no usable resolver
 fallback is `1.1.1.1` or, on IPv6-only links, `2606:4700:4700::1111`.
 
 - **Per-app routing** — Settings → Routing → Choose apps lists launcher apps by default.
-  On `main` (after v1.1.0), turn on **Show apps without launcher icons** to see other
+  Turn on **Show apps without launcher icons** to see other
   enabled apps Android makes visible to NetFusion. Checked apps stay listed when you
   turn this option off.
   Search by name or package. **Include only** routes checked apps; **Exclude** lets checked
@@ -404,10 +404,9 @@ suffix, so it can sit next to a release install.
 
 - **Fusion Routing (Beta)** — an optional local VPN in Settings. It captures IPv4 and IPv6 TCP and
   UDP according to the saved app selection. Android can hide packages from the picker.
-  The v1.1.0 APK lists only launcher apps and rejects IPv6 extension headers. On `main`,
-  IPv6 TCP and UDP can carry one Hop-by-Hop header followed by one Destination Options
+  The v1.2.0 APK can carry one Hop-by-Hop header followed by one Destination Options
   header, either optional, with padding or skippable options only. Other extensions and
-  ICMP ping remain unsupported. On `main`, inbound fragmented IPv4 UDP datagrams are
+  ICMP ping remain unsupported. Inbound fragmented IPv4 UDP datagrams are
   reassembled before delivery, and oversized outbound UDP replies are split to the tunnel
   MTU; TCP stays unfragmented. Each flow is pinned to one link (no single-stream
   bonding), and flows on a lost or disabled link are reset so the app reconnects on a healthy
@@ -418,10 +417,10 @@ suffix, so it can sit next to a release install.
   read/write document access for ranged chunks (local storage and SD cards do); cloud
   document providers may not support this. New downloads use the chosen folder, while
   existing files and active transfers keep their original destination.
-- **Parallel transfers** — v1.1.0 has a fixed limit of three. On `main`, higher limits
-  can increase memory and connection use. Each active transfer has its own worker pool, while the links' speed
+- **Parallel transfers** — higher limits can increase memory and connection use. Each active
+  transfer has its own worker pool, while the links' speed
   caps, daily budget, and counters are shared across them.
-  **Settings → Data → Adaptive downloads** is optional on `main`. It starts with one file per
+  **Settings → Data → Adaptive downloads** is optional. It starts with one file per
   busy period, then tries additional slots up to the selected limit using measured throughput.
   A trial without enough improvement or repeated socket failures reduces new admissions;
   active files keep running. Short queues may finish before the scheduler has enough data to ramp up.
@@ -429,7 +428,7 @@ suffix, so it can sit next to a release install.
   receivers from launching `dataSync` foreground services, so the boot receiver is disabled
   on API 35+. On Android 8–14 it resumes interrupted transfers after reboot; restored tasks
   stay eligible for connectivity auto-resume on newer releases. The one-tap recovery
-  action on `main` requires opening the app and is absent from v1.1.0.
+  action requires opening the app on Android 15+; v1.1.0 does not have it.
 - **Session handoff is memory-only** — an authenticated task restored after process death may
   need to be resubmitted from the browser to restore its session.
 - **Budget accounting** counts download body bytes and VPN payloads charged in both
@@ -437,9 +436,8 @@ suffix, so it can sit next to a release install.
 - **Android 8–9 storage** uses the app-specific directory because the shared Downloads folder
   is not writable there without legacy storage permissions.
 - **Next on the roadmap** — performance benchmarks are now part of the test task (see
-  [Performance benchmarks](#performance-benchmarks)). The next planned step is v1.2.0
-  release preparation on `main`. Device and emulator verification of the current `main`
-  build remains pending.
+  [Performance benchmarks](#performance-benchmarks)). v1.2.0 was released from `main`.
+  Device and emulator verification of this version remains pending.
 
 ## Performance benchmarks
 Pure-JVM microbenchmarks live in each module's `src/benchmark/kotlin` source set and run with the
